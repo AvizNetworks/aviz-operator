@@ -35,19 +35,19 @@ var _ = Describe("GPUAllocation controller", func() {
 
 	It("attaches and detaches whole servers, leaving out-of-band servers alone", func() {
 		t := readyTenant("gpu-t1")
-		fakeAPI.AttachOutOfBand("fab2", "gpu-t1", "manual-h99")
+		fakeAPI.AttachOutOfBand("fab2", "gpu-t1", serverManual)
 
 		a := &onesv1alpha1.GPUAllocation{
 			ObjectMeta: metav1.ObjectMeta{Name: "alloc1", Namespace: testNamespace},
 			Spec: onesv1alpha1.GPUAllocationSpec{
 				TenantRef: "gpu-t1",
-				Servers:   []onesv1alpha1.GPUServer{{Name: serverH00}, {Name: "h01"}, {Name: "manual-h99"}},
+				Servers:   []onesv1alpha1.GPUServer{{Name: serverH00}, {Name: "h01"}, {Name: serverManual}},
 			},
 		}
 		Expect(k8sClient.Create(ctx, a)).To(Succeed())
 		conds := func() []metav1.Condition { return a.Status.Conditions }
 		Eventually(readyReason(a, conds), timeout, interval).Should(Equal(reasonReady))
-		Expect(fakeAPI.Servers("fab2", "gpu-t1")).To(Equal([]string{serverH00, "h01", "manual-h99"}))
+		Expect(fakeAPI.Servers("fab2", "gpu-t1")).To(Equal([]string{serverH00, "h01", serverManual}))
 		Expect(a.Status.AppliedServers).To(HaveLen(2), "manual-h99 was not attached by us")
 
 		By("dropping h01 and manual-h99 from the spec")
@@ -55,7 +55,7 @@ var _ = Describe("GPUAllocation controller", func() {
 		a.Spec.Servers = []onesv1alpha1.GPUServer{{Name: serverH00}}
 		Expect(k8sClient.Update(ctx, a)).To(Succeed())
 		Eventually(func() []string { return fakeAPI.Servers("fab2", "gpu-t1") }, timeout, interval).
-			Should(Equal([]string{serverH00, "manual-h99"}))
+			Should(Equal([]string{serverH00, serverManual}))
 
 		By("deleting the Tenant first: it must wait for the allocation")
 		Expect(k8sClient.Delete(ctx, t)).To(Succeed())
@@ -65,10 +65,10 @@ var _ = Describe("GPUAllocation controller", func() {
 		By("deleting the allocation detaches only our server")
 		Expect(k8sClient.Delete(ctx, a)).To(Succeed())
 		Eventually(gone(a), timeout, interval).Should(BeTrue())
-		Expect(fakeAPI.Servers("fab2", "gpu-t1")).To(Equal([]string{"manual-h99"}))
+		Expect(fakeAPI.Servers("fab2", "gpu-t1")).To(Equal([]string{serverManual}))
 
 		// ONES refuses to delete a tenant with servers; clear the manual one so the Tenant can go.
-		Expect(fakeAPI.UpdateTenantServers(ctx, detach("fab2", "gpu-t1", "manual-h99"))).To(Succeed())
+		Expect(fakeAPI.UpdateTenantServers(ctx, detach("fab2", "gpu-t1", serverManual))).To(Succeed())
 		Eventually(gone(t), timeout, interval).Should(BeTrue())
 		Expect(fakeAPI.HasTenant("fab2", "gpu-t1")).To(BeFalse())
 	})

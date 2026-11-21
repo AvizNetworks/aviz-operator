@@ -138,4 +138,5 @@ func getFirstFoundEnvTestBinaryDir() string {
 const (
 	testNamespace = "default"
 	serverH00     = "h00"
+	serverManual  = "manual-h99"
 )
