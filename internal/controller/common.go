@@ -38,6 +38,9 @@ const (
 	// the next reconcile knows the object is ours rather than pre-existing.
 	createRequestedAnnotation = "ones.aviznetworks.com/create-requested"
 
+	// annotationTrue is the value that turns on a boolean annotation.
+	annotationTrue = "true"
+
 	conditionReady = "Ready"
 
 	// tenantRefIndex indexes GPUAllocations by spec.tenantRef.

@@ -69,7 +69,7 @@ func (r *TenantReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 
 	remote, err := r.ONES.GetTenant(ctx, fabric, name)
 	if err != nil {
-		return r.fail(ctx, tenant, base, reasonONESError, fmt.Sprintf("get tenant: %v", err))
+		return r.onesError(ctx, tenant, base, fmt.Sprintf("get tenant: %v", err))
 	}
 
 	if remote != nil && !r.ownsRemote(tenant) {
@@ -99,10 +99,10 @@ func (r *TenantReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 				setReady(&tenant.Status.Conditions, tenant.Generation, false, reasonInvalidSpec, err.Error())
 				return ctrl.Result{RequeueAfter: resyncInterval}, r.patchStatus(ctx, tenant, base)
 			}
-			return r.fail(ctx, tenant, base, reasonONESError, fmt.Sprintf("create tenant: %v", err))
+			return r.onesError(ctx, tenant, base, fmt.Sprintf("create tenant: %v", err))
 		}
 		if remote, err = r.ONES.GetTenant(ctx, fabric, name); err != nil {
-			return r.fail(ctx, tenant, base, reasonONESError, fmt.Sprintf("get tenant: %v", err))
+			return r.onesError(ctx, tenant, base, fmt.Sprintf("get tenant: %v", err))
 		}
 		if remote == nil {
 			setReady(&tenant.Status.Conditions, tenant.Generation, false, reasonCreating, "waiting for ONES to report the tenant")
@@ -149,7 +149,7 @@ func (r *TenantReconciler) reconcileDelete(ctx context.Context, tenant, base *on
 	if tenant.Spec.DeletionPolicy != onesv1alpha1.DeletionPolicyRetain && r.ownsRemote(tenant) {
 		log.Info("deleting ONES tenant", "fabric", tenant.Spec.Fabric, "tenant", tenant.ONESName())
 		if err := r.ONES.DeleteTenant(ctx, tenant.Spec.Fabric, tenant.ONESName()); err != nil && !onesclient.IsNotFound(err) {
-			return r.fail(ctx, tenant, base, reasonONESError, fmt.Sprintf("delete tenant: %v", err))
+			return r.onesError(ctx, tenant, base, fmt.Sprintf("delete tenant: %v", err))
 		}
 	}
 
@@ -160,24 +160,24 @@ func (r *TenantReconciler) reconcileDelete(ctx context.Context, tenant, base *on
 // ownsRemote reports whether the operator created or adopted the ONES tenant,
 // and so may delete it.
 func (r *TenantReconciler) ownsRemote(t *onesv1alpha1.Tenant) bool {
-	return t.Annotations[createRequestedAnnotation] == "true" || t.Annotations[adoptAnnotation] == "true"
+	return t.Annotations[createRequestedAnnotation] == annotationTrue || t.Annotations[adoptAnnotation] == annotationTrue
 }
 
 func (r *TenantReconciler) markCreateRequested(ctx context.Context, t *onesv1alpha1.Tenant) error {
-	if t.Annotations[createRequestedAnnotation] == "true" {
+	if t.Annotations[createRequestedAnnotation] == annotationTrue {
 		return nil
 	}
 	patch := client.MergeFrom(t.DeepCopy())
 	if t.Annotations == nil {
 		t.Annotations = map[string]string{}
 	}
-	t.Annotations[createRequestedAnnotation] = "true"
+	t.Annotations[createRequestedAnnotation] = annotationTrue
 	return r.Patch(ctx, t, patch)
 }
 
-func (r *TenantReconciler) fail(ctx context.Context, t, base *onesv1alpha1.Tenant, reason, msg string) (ctrl.Result, error) {
-	logf.FromContext(ctx).Info("tenant not ready", "reason", reason, "message", msg)
-	setReady(&t.Status.Conditions, t.Generation, false, reason, msg)
+func (r *TenantReconciler) onesError(ctx context.Context, t, base *onesv1alpha1.Tenant, msg string) (ctrl.Result, error) {
+	logf.FromContext(ctx).Info("tenant not ready", "reason", reasonONESError, "message", msg)
+	setReady(&t.Status.Conditions, t.Generation, false, reasonONESError, msg)
 	return ctrl.Result{RequeueAfter: errorInterval}, r.patchStatus(ctx, t, base)
 }
 

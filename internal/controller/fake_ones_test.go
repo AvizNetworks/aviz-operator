@@ -20,7 +20,6 @@ import (
 	"context"
 	"fmt"
 	"slices"
-	"sort"
 	"strings"
 	"sync"
 
@@ -101,7 +100,7 @@ func (f *fakeONES) Servers(fabric, tenant string) []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	s := slices.Clone(f.servers[key(fabric, tenant)])
-	sort.Strings(s)
+	slices.Sort(s)
 	return s
 }
 
@@ -109,7 +108,7 @@ func (f *fakeONES) GPUs(fabric, tenant, server string) []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	g := slices.Clone(f.gpus[key(fabric, tenant)][server])
-	sort.Strings(g)
+	slices.Sort(g)
 	return g
 }
 

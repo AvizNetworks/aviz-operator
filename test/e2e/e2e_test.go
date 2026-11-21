@@ -68,6 +68,17 @@ var _ = Describe("Manager", Ordered, func() {
 		_, err = utils.Run(cmd)
 		Expect(err).NotTo(HaveOccurred(), "Failed to install CRDs")
 
+		// The manager reads its ONES settings from this Secret and will not
+		// start without it. It only logs in to ONES on the first reconcile,
+		// so placeholder values are enough here.
+		By("creating a placeholder ones-credentials Secret")
+		cmd = exec.Command("kubectl", "-n", namespace, "create", "secret", "generic", "ones-credentials",
+			"--from-literal=ONES_HOST=https://ones.invalid",
+			"--from-literal=ONES_USERNAME=e2e",
+			"--from-literal=ONES_PASSWORD=e2e")
+		_, err = utils.Run(cmd)
+		Expect(err).NotTo(HaveOccurred(), "Failed to create ones-credentials Secret")
+
 		By("deploying the controller-manager")
 		cmd = exec.Command("make", "deploy", fmt.Sprintf("IMG=%s", managerImage))
 		_, err = utils.Run(cmd)

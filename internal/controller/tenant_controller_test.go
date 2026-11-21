@@ -55,7 +55,7 @@ func gone(obj client.Object) func() bool {
 
 func newTenant(name, fabric string) *onesv1alpha1.Tenant {
 	return &onesv1alpha1.Tenant{
-		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "default"},
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: testNamespace},
 		Spec:       onesv1alpha1.TenantSpec{Fabric: fabric, Description: "test"},
 	}
 }
@@ -101,7 +101,7 @@ var _ = Describe("Tenant controller", func() {
 	It("adopts a pre-existing tenant with the adopt annotation, and keeps it with Retain", func() {
 		fakeAPI.AddTenant("fab1", "adopted")
 		t := newTenant("adopted", "fab1")
-		t.Annotations = map[string]string{adoptAnnotation: "true"}
+		t.Annotations = map[string]string{adoptAnnotation: annotationTrue}
 		t.Spec.DeletionPolicy = onesv1alpha1.DeletionPolicyRetain
 		Expect(k8sClient.Create(ctx, t)).To(Succeed())
 		Eventually(readyReason(t, func() []metav1.Condition { return t.Status.Conditions }), timeout, interval).Should(Equal(reasonReady))

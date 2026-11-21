@@ -35,7 +35,7 @@ func detach(fabric, tenant, server string) ones.UpdateTenantServersRequest {
 var _ = Describe("VPCPeering controller", func() {
 	It("creates the peering in ONES, reports Ready, and deletes it", func() {
 		p := &onesv1alpha1.VPCPeering{
-			ObjectMeta: metav1.ObjectMeta{Name: "t1-storage", Namespace: "default"},
+			ObjectMeta: metav1.ObjectMeta{Name: "t1-storage", Namespace: testNamespace},
 			Spec: onesv1alpha1.VPCPeeringSpec{
 				Fabric: "fab3", VPC: "tenant1-fab3-north-south", PeerVPC: "fab3-Storage",
 			},
@@ -53,8 +53,8 @@ var _ = Describe("VPCPeering controller", func() {
 	It("flags a pre-existing peering that joins different VPCs, even when adopted", func() {
 		Expect(fakeAPI.CreateVpcPeering(ctx, "fab3", "other", "a", "b", "")).To(Succeed())
 		p := &onesv1alpha1.VPCPeering{
-			ObjectMeta: metav1.ObjectMeta{Name: "other", Namespace: "default",
-				Annotations: map[string]string{adoptAnnotation: "true"}},
+			ObjectMeta: metav1.ObjectMeta{Name: "other", Namespace: testNamespace,
+				Annotations: map[string]string{adoptAnnotation: annotationTrue}},
 			Spec: onesv1alpha1.VPCPeeringSpec{Fabric: "fab3", VPC: "a", PeerVPC: "c",
 				DeletionPolicy: onesv1alpha1.DeletionPolicyRetain},
 		}

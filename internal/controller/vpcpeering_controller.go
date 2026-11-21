@@ -59,7 +59,7 @@ func (r *VPCPeeringReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		if p.Spec.DeletionPolicy != onesv1alpha1.DeletionPolicyRetain && r.ownsRemote(p) {
 			log.Info("deleting ONES VPC peering", "fabric", fabric, "peering", name)
 			if err := r.ONES.DeleteVpcPeering(ctx, fabric, name, p.Spec.VPC, p.Spec.PeerVPC); err != nil && !onesclient.IsNotFound(err) {
-				return r.fail(ctx, p, base, reasonONESError, fmt.Sprintf("delete peering: %v", err))
+				return r.onesError(ctx, p, base, fmt.Sprintf("delete peering: %v", err))
 			}
 		}
 		controllerutil.RemoveFinalizer(p, finalizerName)
@@ -75,7 +75,7 @@ func (r *VPCPeeringReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 
 	remote, err := r.ONES.GetVpcPeering(ctx, fabric, name)
 	if err != nil {
-		return r.fail(ctx, p, base, reasonONESError, fmt.Sprintf("get peering: %v", err))
+		return r.onesError(ctx, p, base, fmt.Sprintf("get peering: %v", err))
 	}
 
 	if remote != nil && !r.ownsRemote(p) {
@@ -85,12 +85,12 @@ func (r *VPCPeeringReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	}
 
 	if remote == nil {
-		if p.Annotations[createRequestedAnnotation] != "true" {
+		if p.Annotations[createRequestedAnnotation] != annotationTrue {
 			patch := client.MergeFrom(p.DeepCopy())
 			if p.Annotations == nil {
 				p.Annotations = map[string]string{}
 			}
-			p.Annotations[createRequestedAnnotation] = "true"
+			p.Annotations[createRequestedAnnotation] = annotationTrue
 			if err := r.Patch(ctx, p, patch); err != nil {
 				return ctrl.Result{}, err
 			}
@@ -102,10 +102,10 @@ func (r *VPCPeeringReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 				setReady(&p.Status.Conditions, p.Generation, false, reasonInvalidSpec, err.Error())
 				return ctrl.Result{RequeueAfter: resyncInterval}, r.patchStatus(ctx, p, base)
 			}
-			return r.fail(ctx, p, base, reasonONESError, fmt.Sprintf("create peering: %v", err))
+			return r.onesError(ctx, p, base, fmt.Sprintf("create peering: %v", err))
 		}
 		if remote, err = r.ONES.GetVpcPeering(ctx, fabric, name); err != nil {
-			return r.fail(ctx, p, base, reasonONESError, fmt.Sprintf("get peering: %v", err))
+			return r.onesError(ctx, p, base, fmt.Sprintf("get peering: %v", err))
 		}
 		if remote == nil {
 			setReady(&p.Status.Conditions, p.Generation, false, reasonCreating, "waiting for ONES to report the peering")
@@ -130,16 +130,16 @@ func (r *VPCPeeringReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 
 // ownsRemote reports whether the operator created or adopted the peering.
 func (r *VPCPeeringReconciler) ownsRemote(p *onesv1alpha1.VPCPeering) bool {
-	return p.Annotations[createRequestedAnnotation] == "true" || p.Annotations[adoptAnnotation] == "true"
+	return p.Annotations[createRequestedAnnotation] == annotationTrue || p.Annotations[adoptAnnotation] == annotationTrue
 }
 
 func samePair(a, b, x, y string) bool {
 	return (a == x && b == y) || (a == y && b == x)
 }
 
-func (r *VPCPeeringReconciler) fail(ctx context.Context, p, base *onesv1alpha1.VPCPeering, reason, msg string) (ctrl.Result, error) {
-	logf.FromContext(ctx).Info("VPC peering not ready", "reason", reason, "message", msg)
-	setReady(&p.Status.Conditions, p.Generation, false, reason, msg)
+func (r *VPCPeeringReconciler) onesError(ctx context.Context, p, base *onesv1alpha1.VPCPeering, msg string) (ctrl.Result, error) {
+	logf.FromContext(ctx).Info("VPC peering not ready", "reason", reasonONESError, "message", msg)
+	setReady(&p.Status.Conditions, p.Generation, false, reasonONESError, msg)
 	return ctrl.Result{RequeueAfter: errorInterval}, r.patchStatus(ctx, p, base)
 }
 
