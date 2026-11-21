@@ -1,0 +1,30 @@
+apiVersion: ones.aviznetworks.com/v1alpha1
+kind: GPUAllocation
+metadata:
+  labels:
+    app.kubernetes.io/name: ones-operator
+    app.kubernetes.io/managed-by: kustomize
+  name: tenant1-servers
+spec:
+  tenantRef: tenant1
+  scope: WholeServer
+  servers:
+  - name: hgx-su00-h00
+  - name: hgx-su00-h01
+---
+# Per-GPU mapping (externally managed fabrics only).
+apiVersion: ones.aviznetworks.com/v1alpha1
+kind: GPUAllocation
+metadata:
+  labels:
+    app.kubernetes.io/name: ones-operator
+    app.kubernetes.io/managed-by: kustomize
+  name: tenant1-gpus
+spec:
+  tenantRef: tenant1
+  scope: ParticularGPU
+  servers:
+  - name: hgx-su00-h02
+    shared: true
+    scaleUnitIndex: "0"
+    gpus: [G0, G1, G2, G3]

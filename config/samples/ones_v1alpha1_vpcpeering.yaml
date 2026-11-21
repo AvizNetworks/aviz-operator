@@ -1,0 +1,12 @@
+apiVersion: ones.aviznetworks.com/v1alpha1
+kind: VPCPeering
+metadata:
+  labels:
+    app.kubernetes.io/name: ones-operator
+    app.kubernetes.io/managed-by: kustomize
+  name: tenant1-storage-route-leak
+spec:
+  fabric: Fab101
+  vpc: tenant1-Fab101-north-south
+  peerVpc: Fab101-Storage
+  deletionPolicy: Delete

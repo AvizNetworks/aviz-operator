@@ -1,0 +1,152 @@
+# ones-operator
+
+A Kubernetes operator for **Aviz ONES Spectrum-X** fabrics, in the style of
+[netris-operator](https://github.com/netrisai/netris-operator). You declare
+ONES tenants, GPU server allocations and VPC peerings as Kubernetes objects,
+and the operator creates, updates and deletes them in ONES Fabric Manager
+through the [ONES GFX Go SDK](https://github.com/AvizNetworks/ones-gfx-sdk).
+
+## Custom resources
+
+API group `ones.aviznetworks.com/v1alpha1`. All resources are namespaced.
+
+| Kind | Short name | ONES object | Updatable |
+|---|---|---|---|
+| `Tenant` | `ot` | Tenant on a fabric | No: ONES has no update call for description, quota or sharing. Spec is immutable. |
+| `GPUAllocation` | `oga` | Servers (whole-server) or GPUs (per-GPU) attached to a tenant | Yes: add or remove servers and GPUs freely |
+| `VPCPeering` | `ovp` | Route leak between two VPCs | No: spec is immutable |
+
+Every resource reports a `Ready` condition. `kubectl get ot,oga,ovp` shows
+status columns.
+
+### Tenant
+
+```yaml
+apiVersion: ones.aviznetworks.com/v1alpha1
+kind: Tenant
+metadata:
+  name: tenant1
+spec:
+  fabric: Fab101
+  description: Training cluster tenant
+  maxGpusAllowed: 64       # -1 = unlimited; omit for the ONES default
+  shared: false
+  deletionPolicy: Delete   # Retain keeps the tenant in ONES
+```
+
+`status` mirrors ONES: `id`, `configStatus` (`Pass`, `InProgress`, `Fail`, …),
+`vniId`, `vlanId`, subnets, `gpusAllocated` and `allottedServers`. `Ready`
+becomes True once ONES reports the configuration has reached the devices.
+
+### GPUAllocation
+
+```yaml
+apiVersion: ones.aviznetworks.com/v1alpha1
+kind: GPUAllocation
+metadata:
+  name: tenant1-servers
+spec:
+  tenantRef: tenant1        # a Tenant in the same namespace
+  scope: WholeServer        # or ParticularGPU (externally managed fabrics only)
+  servers:
+  - name: hgx-su00-h00
+  - name: hgx-su00-h01
+    shared: true
+    gpus: [G0, G1]          # ParticularGPU only
+    scaleUnitIndex: "0"     # ParticularGPU only; default "0"
+```
+
+The operator attaches listed servers and detaches servers it attached that
+are no longer listed. It tracks what it attached in
+`status.appliedServers`. A server attached to the tenant some other way (the
+ONES UI, another tool) is left alone and is never detached. A Tenant
+being deleted waits until every GPUAllocation that points to it is gone,
+because ONES will not delete a tenant that still has servers.
+
+### VPCPeering
+
+```yaml
+apiVersion: ones.aviznetworks.com/v1alpha1
+kind: VPCPeering
+metadata:
+  name: tenant1-storage-route-leak
+spec:
+  fabric: Fab101
+  vpc: tenant1-Fab101-north-south
+  peerVpc: Fab101-Storage
+```
+
+### Existing ONES objects
+
+If a Tenant or VPCPeering with the same name already exists in ONES, the
+operator will not take it over. Instead it sets `Ready=False`,
+`reason=AlreadyExists`, and deleting the Kubernetes object leaves the ONES
+object untouched. To manage it, add the annotation
+`ones.aviznetworks.com/adopt: "true"`. Add `deletionPolicy: Retain` too if
+deleting the Kubernetes object should keep the ONES object.
+
+## Connecting to ONES
+
+The operator reads its settings from environment variables. The default
+deployment loads them from the Secret `ones-credentials`:
+
+| Variable | Required | Meaning |
+|---|---|---|
+| `ONES_HOST` | yes | Root URL, e.g. `https://10.4.5.76:8089` |
+| `ONES_USERNAME` | yes | ONES user |
+| `ONES_PASSWORD` | yes | ONES password |
+| `ONES_INSECURE` | no | `true` skips TLS certificate verification (self-signed certificates) |
+| `ONES_CALL_TIMEOUT` | no | Timeout for each ONES call, Go duration, default `5m` |
+
+## Deploy
+
+```sh
+make docker-build docker-push IMG=<registry>/ones-operator:<tag>
+make install                                     # CRDs
+kubectl create namespace ones-operator-system
+kubectl -n ones-operator-system create secret generic ones-credentials \
+  --from-literal=ONES_HOST=https://<ones-host>:8089 \
+  --from-literal=ONES_USERNAME=<user> \
+  --from-literal=ONES_PASSWORD=<password> \
+  --from-literal=ONES_INSECURE=true
+make deploy IMG=<registry>/ones-operator:<tag>
+kubectl apply -k config/samples/                  # edit the samples first
+```
+
+`make build-installer IMG=…` writes a single `dist/install.yaml`. The Secret
+still has to be created separately.
+
+To run locally against your current kubeconfig:
+
+```sh
+make install
+ONES_HOST=https://<ones-host>:8089 ONES_USERNAME=<user> ONES_PASSWORD=<password> ONES_INSECURE=true make run
+```
+
+## Development
+
+```sh
+make generate manifests   # after changing api/v1alpha1
+make test                 # envtest suite, controllers run against an in-memory fake ONES
+make lint
+```
+
+Layout:
+
+- `api/v1alpha1/`: CRD types
+- `internal/onesclient/`: the ONES SDK behind a small `API` interface, with config and login
+- `internal/controller/`: the Tenant, GPUAllocation and VPCPeering reconcilers, and `fake_ones_test.go`
+- `config/`: kustomize manifests, with samples in `config/samples/`
+
+### Differences from netris-operator
+
+- It uses current kubebuilder and controller-runtime, with finalizers and
+  `status.conditions`. There is no hidden `*Meta` CRD per resource: the ONES
+  state lives in `status`.
+- Creates send an idempotency key derived from the object UID. Before each
+  attach, the operator records the server in status, so a call that times out
+  after ONES completed it is still recognised as the operator's own work.
+
+## License
+
+Apache 2.0.

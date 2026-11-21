@@ -1,0 +1,67 @@
+/*
+Copyright 2026 Aviz Networks.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package controller
+
+import (
+	"github.com/aviznetworks/ones-gfx-sdk/ones-gfx-sdk-go/ones"
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	onesv1alpha1 "github.com/aviznetworks/ones-operator/api/v1alpha1"
+)
+
+func detach(fabric, tenant, server string) ones.UpdateTenantServersRequest {
+	return ones.UpdateTenantServersRequest{
+		FabricName: fabric, TenantName: tenant, Action: ones.GpuActionDelete,
+		Servers: []ones.GpuServerInfo{{ServerName: server}},
+	}
+}
+
+var _ = Describe("VPCPeering controller", func() {
+	It("creates the peering in ONES, reports Ready, and deletes it", func() {
+		p := &onesv1alpha1.VPCPeering{
+			ObjectMeta: metav1.ObjectMeta{Name: "t1-storage", Namespace: "default"},
+			Spec: onesv1alpha1.VPCPeeringSpec{
+				Fabric: "fab3", VPC: "tenant1-fab3-north-south", PeerVPC: "fab3-Storage",
+			},
+		}
+		Expect(k8sClient.Create(ctx, p)).To(Succeed())
+		Eventually(readyReason(p, func() []metav1.Condition { return p.Status.Conditions }), timeout, interval).Should(Equal(reasonReady))
+		Expect(fakeAPI.HasPeering("fab3", "t1-storage")).To(BeTrue())
+		Expect(p.Status.Origin).To(Equal("API"))
+
+		Expect(k8sClient.Delete(ctx, p)).To(Succeed())
+		Eventually(gone(p), timeout, interval).Should(BeTrue())
+		Expect(fakeAPI.HasPeering("fab3", "t1-storage")).To(BeFalse())
+	})
+
+	It("flags a pre-existing peering that joins different VPCs, even when adopted", func() {
+		Expect(fakeAPI.CreateVpcPeering(ctx, "fab3", "other", "a", "b", "")).To(Succeed())
+		p := &onesv1alpha1.VPCPeering{
+			ObjectMeta: metav1.ObjectMeta{Name: "other", Namespace: "default",
+				Annotations: map[string]string{adoptAnnotation: "true"}},
+			Spec: onesv1alpha1.VPCPeeringSpec{Fabric: "fab3", VPC: "a", PeerVPC: "c",
+				DeletionPolicy: onesv1alpha1.DeletionPolicyRetain},
+		}
+		Expect(k8sClient.Create(ctx, p)).To(Succeed())
+		Eventually(readyReason(p, func() []metav1.Condition { return p.Status.Conditions }), timeout, interval).Should(Equal(reasonInvalidSpec))
+		Expect(k8sClient.Delete(ctx, p)).To(Succeed())
+		Eventually(gone(p), timeout, interval).Should(BeTrue())
+		Expect(fakeAPI.HasPeering("fab3", "other")).To(BeTrue())
+	})
+})

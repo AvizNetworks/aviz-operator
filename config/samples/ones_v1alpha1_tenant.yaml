@@ -1,0 +1,17 @@
+apiVersion: ones.aviznetworks.com/v1alpha1
+kind: Tenant
+metadata:
+  labels:
+    app.kubernetes.io/name: ones-operator
+    app.kubernetes.io/managed-by: kustomize
+  name: tenant1
+  # To manage a tenant that already exists in ONES, add:
+  # annotations:
+  #   ones.aviznetworks.com/adopt: "true"
+spec:
+  fabric: Fab101
+  # tenantName: tenant1   # defaults to metadata.name
+  description: Training cluster tenant
+  maxGpusAllowed: 64      # -1 for unlimited
+  shared: false
+  deletionPolicy: Delete  # or Retain to keep the tenant in ONES

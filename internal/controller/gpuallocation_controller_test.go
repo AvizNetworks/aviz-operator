@@ -1,0 +1,126 @@
+/*
+Copyright 2026 Aviz Networks.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package controller
+
+import (
+	. "github.com/onsi/ginkgo/v2"
+	. "github.com/onsi/gomega"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	onesv1alpha1 "github.com/aviznetworks/ones-operator/api/v1alpha1"
+)
+
+var _ = Describe("GPUAllocation controller", func() {
+	readyTenant := func(name string) *onesv1alpha1.Tenant {
+		t := newTenant(name, "fab2")
+		Expect(k8sClient.Create(ctx, t)).To(Succeed())
+		Eventually(readyReason(t, func() []metav1.Condition { return t.Status.Conditions }), timeout, interval).Should(Equal(reasonReady))
+		return t
+	}
+
+	It("attaches and detaches whole servers, leaving out-of-band servers alone", func() {
+		t := readyTenant("gpu-t1")
+		fakeAPI.AttachOutOfBand("fab2", "gpu-t1", "manual-h99")
+
+		a := &onesv1alpha1.GPUAllocation{
+			ObjectMeta: metav1.ObjectMeta{Name: "alloc1", Namespace: "default"},
+			Spec: onesv1alpha1.GPUAllocationSpec{
+				TenantRef: "gpu-t1",
+				Servers:   []onesv1alpha1.GPUServer{{Name: "h00"}, {Name: "h01"}, {Name: "manual-h99"}},
+			},
+		}
+		Expect(k8sClient.Create(ctx, a)).To(Succeed())
+		conds := func() []metav1.Condition { return a.Status.Conditions }
+		Eventually(readyReason(a, conds), timeout, interval).Should(Equal(reasonReady))
+		Expect(fakeAPI.Servers("fab2", "gpu-t1")).To(Equal([]string{"h00", "h01", "manual-h99"}))
+		Expect(a.Status.AppliedServers).To(HaveLen(2), "manual-h99 was not attached by us")
+
+		By("dropping h01 and manual-h99 from the spec")
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(a), a)).To(Succeed())
+		a.Spec.Servers = []onesv1alpha1.GPUServer{{Name: "h00"}}
+		Expect(k8sClient.Update(ctx, a)).To(Succeed())
+		Eventually(func() []string { return fakeAPI.Servers("fab2", "gpu-t1") }, timeout, interval).
+			Should(Equal([]string{"h00", "manual-h99"}))
+
+		By("deleting the Tenant first: it must wait for the allocation")
+		Expect(k8sClient.Delete(ctx, t)).To(Succeed())
+		Eventually(readyReason(t, func() []metav1.Condition { return t.Status.Conditions }), timeout, interval).Should(Equal(reasonDeleting))
+		Expect(fakeAPI.HasTenant("fab2", "gpu-t1")).To(BeTrue())
+
+		By("deleting the allocation detaches only our server")
+		Expect(k8sClient.Delete(ctx, a)).To(Succeed())
+		Eventually(gone(a), timeout, interval).Should(BeTrue())
+		Expect(fakeAPI.Servers("fab2", "gpu-t1")).To(Equal([]string{"manual-h99"}))
+
+		// ONES refuses to delete a tenant with servers; clear the manual one so the Tenant can go.
+		Expect(fakeAPI.UpdateTenantServers(ctx, detach("fab2", "gpu-t1", "manual-h99"))).To(Succeed())
+		Eventually(gone(t), timeout, interval).Should(BeTrue())
+		Expect(fakeAPI.HasTenant("fab2", "gpu-t1")).To(BeFalse())
+	})
+
+	It("maps and unmaps individual GPUs with scope ParticularGPU", func() {
+		t := readyTenant("gpu-t2")
+		a := &onesv1alpha1.GPUAllocation{
+			ObjectMeta: metav1.ObjectMeta{Name: "alloc2", Namespace: "default"},
+			Spec: onesv1alpha1.GPUAllocationSpec{
+				TenantRef: "gpu-t2",
+				Scope:     onesv1alpha1.AllocationScopeParticularGPU,
+				Servers:   []onesv1alpha1.GPUServer{{Name: "h10", GPUs: []string{"G0", "G1", "G2"}}},
+			},
+		}
+		Expect(k8sClient.Create(ctx, a)).To(Succeed())
+		Eventually(readyReason(a, func() []metav1.Condition { return a.Status.Conditions }), timeout, interval).Should(Equal(reasonReady))
+		Expect(fakeAPI.GPUs("fab2", "gpu-t2", "h10")).To(Equal([]string{"G0", "G1", "G2"}))
+
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(a), a)).To(Succeed())
+		a.Spec.Servers[0].GPUs = []string{"G1", "G3"}
+		Expect(k8sClient.Update(ctx, a)).To(Succeed())
+		Eventually(func() []string { return fakeAPI.GPUs("fab2", "gpu-t2", "h10") }, timeout, interval).
+			Should(Equal([]string{"G1", "G3"}))
+
+		Expect(k8sClient.Delete(ctx, a)).To(Succeed())
+		Eventually(gone(a), timeout, interval).Should(BeTrue())
+		Expect(fakeAPI.GPUs("fab2", "gpu-t2", "h10")).To(BeEmpty())
+		Expect(fakeAPI.Servers("fab2", "gpu-t2")).To(BeEmpty())
+
+		Expect(k8sClient.Delete(ctx, t)).To(Succeed())
+		Eventually(gone(t), timeout, interval).Should(BeTrue())
+	})
+
+	It("waits for a missing Tenant", func() {
+		a := &onesv1alpha1.GPUAllocation{
+			ObjectMeta: metav1.ObjectMeta{Name: "alloc3", Namespace: "default"},
+			Spec:       onesv1alpha1.GPUAllocationSpec{TenantRef: "nope", Servers: []onesv1alpha1.GPUServer{{Name: "h20"}}},
+		}
+		Expect(k8sClient.Create(ctx, a)).To(Succeed())
+		Eventually(readyReason(a, func() []metav1.Condition { return a.Status.Conditions }), timeout, interval).Should(Equal(reasonTenantNotFound))
+		Expect(k8sClient.Delete(ctx, a)).To(Succeed())
+		Eventually(gone(a), timeout, interval).Should(BeTrue())
+	})
+
+	It("requires gpus on every server with scope ParticularGPU", func() {
+		a := &onesv1alpha1.GPUAllocation{
+			ObjectMeta: metav1.ObjectMeta{Name: "alloc4", Namespace: "default"},
+			Spec: onesv1alpha1.GPUAllocationSpec{
+				TenantRef: "x", Scope: onesv1alpha1.AllocationScopeParticularGPU,
+				Servers: []onesv1alpha1.GPUServer{{Name: "h30"}},
+			},
+		}
+		Expect(k8sClient.Create(ctx, a)).NotTo(Succeed())
+	})
+})
