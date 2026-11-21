@@ -6,6 +6,77 @@ ONES tenants, GPU server allocations and VPC peerings as Kubernetes objects,
 and the operator creates, updates and deletes them in ONES Fabric Manager
 through the [ONES GFX Go SDK](https://github.com/AvizNetworks/ones-gfx-sdk).
 
+## Architecture
+
+The operator never talks to switches directly. It calls ONES Fabric Manager,
+which pushes configuration to the fabric and reports progress back as
+`config_status`.
+
+```mermaid
+flowchart TB
+    user["kubectl or GitOps<br/><small>Applies resource YAML</small>"]
+
+    subgraph k8s["Kubernetes cluster"]
+        api["Kubernetes API<br/><small>Stores resources and status</small>"]
+        secret["ones-credentials Secret<br/><small>Host, user, password</small>"]
+        subgraph op["aviz-operator"]
+            tc["Tenant controller"]
+            gc["GPUAllocation controller"]
+            vc["VPCPeering controller"]
+            oc["onesclient (ONES Go SDK)"]
+        end
+    end
+
+    fm["ONES Fabric Manager<br/><small>REST API at /api/fm</small>"]
+    sw["Spectrum-X fabric switches<br/><small>VNI, VLAN, ports configured</small>"]
+
+    user --> api
+    api <-->|watch, update status| op
+    secret --> op
+    tc & gc & vc --> oc
+    oc <-->|HTTPS| fm
+    fm --> sw
+```
+
+## Provisioning flow
+
+What the Tenant controller does each time it reconciles a Tenant:
+
+```mermaid
+flowchart TB
+    a["Tenant resource applied<br/><small>Finalizer added</small>"]
+    b{"Tenant already<br/>exists in ONES?"}
+    x["Ready=False, AlreadyExists<br/><small>Add adopt annotation to manage it</small>"]
+    c["Create tenant in ONES<br/><small>Sent with idempotency key</small>"]
+    d{"Poll config_status"}
+    f["Ready=False, ConfigurationFailed<br/><small>Retries every 30 seconds</small>"]
+    e["Ready=True<br/><small>Status: VNI, VLAN, subnets</small>"]
+    g["GPUAllocations proceed<br/><small>Attach servers, then GPUs</small>"]
+    h["Re-check every 5 minutes"]
+
+    a --> b
+    b -->|exists, not ours| x
+    b -->|no| c
+    b -->|exists, ours or adopted| d
+    c --> d
+    d -->|NotStarted / InProgress| d
+    d -->|Fail| f
+    d -->|Pass| e
+    e --> g --> h
+```
+
+The other two controllers follow the same pattern:
+
+- **GPUAllocation** waits for its Tenant to be Ready. For each server it records
+  ownership in status first, then asks ONES to attach it. With per-GPU scope it
+  maps individual GPUs afterwards. Deletion runs in reverse: unmap GPUs, then
+  detach servers.
+- **VPCPeering** creates the peering if it's missing and checks that the two
+  VPCs match the spec. A peering has no `config_status`, so it's Ready as soon
+  as ONES reports it.
+- **Deleting a Tenant** waits until its GPUAllocations are gone, deletes the
+  tenant in ONES, and then removes the finalizer.
+
 ## Custom resources
 
 API group `ones.aviznetworks.com/v1alpha1`. All resources are namespaced.
