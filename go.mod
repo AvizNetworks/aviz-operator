@@ -1,4 +1,4 @@
-module github.com/aviznetworks/ones-operator
+module github.com/aviznetworks/aviz-operator
 
 go 1.26.0
 

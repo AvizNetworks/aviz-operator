@@ -22,7 +22,7 @@ import (
 	. "github.com/onsi/gomega"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
-	onesv1alpha1 "github.com/aviznetworks/ones-operator/api/v1alpha1"
+	onesv1alpha1 "github.com/aviznetworks/aviz-operator/api/v1alpha1"
 )
 
 func detach(fabric, tenant, server string) ones.UpdateTenantServersRequest {

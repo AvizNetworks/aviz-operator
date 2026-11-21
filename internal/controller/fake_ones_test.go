@@ -27,7 +27,7 @@ import (
 	"github.com/aviznetworks/ones-gfx-sdk/ones-gfx-sdk-go/ones"
 	"github.com/aviznetworks/ones-gfx-sdk/ones-gfx-sdk-go/ones_gfx"
 
-	"github.com/aviznetworks/ones-operator/internal/onesclient"
+	"github.com/aviznetworks/aviz-operator/internal/onesclient"
 )
 
 // fakeONES is an in-memory ONES Fabric Manager.

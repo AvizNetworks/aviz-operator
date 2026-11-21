@@ -35,7 +35,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
-	onesv1alpha1 "github.com/aviznetworks/ones-operator/api/v1alpha1"
+	onesv1alpha1 "github.com/aviznetworks/aviz-operator/api/v1alpha1"
 	// +kubebuilder:scaffold:imports
 )
 

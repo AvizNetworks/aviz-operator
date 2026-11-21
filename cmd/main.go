@@ -35,9 +35,9 @@ import (
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	"sigs.k8s.io/controller-runtime/pkg/webhook"
 
-	onesv1alpha1 "github.com/aviznetworks/ones-operator/api/v1alpha1"
-	"github.com/aviznetworks/ones-operator/internal/controller"
-	"github.com/aviznetworks/ones-operator/internal/onesclient"
+	onesv1alpha1 "github.com/aviznetworks/aviz-operator/api/v1alpha1"
+	"github.com/aviznetworks/aviz-operator/internal/controller"
+	"github.com/aviznetworks/aviz-operator/internal/onesclient"
 	// +kubebuilder:scaffold:imports
 )
 

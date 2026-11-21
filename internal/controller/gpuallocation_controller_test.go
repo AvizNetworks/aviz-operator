@@ -22,7 +22,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	onesv1alpha1 "github.com/aviznetworks/ones-operator/api/v1alpha1"
+	onesv1alpha1 "github.com/aviznetworks/aviz-operator/api/v1alpha1"
 )
 
 var _ = Describe("GPUAllocation controller", func() {

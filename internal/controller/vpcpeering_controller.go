@@ -27,8 +27,8 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 
-	onesv1alpha1 "github.com/aviznetworks/ones-operator/api/v1alpha1"
-	"github.com/aviznetworks/ones-operator/internal/onesclient"
+	onesv1alpha1 "github.com/aviznetworks/aviz-operator/api/v1alpha1"
+	"github.com/aviznetworks/aviz-operator/internal/onesclient"
 )
 
 // VPCPeeringReconciler reconciles a VPCPeering object against ONES.

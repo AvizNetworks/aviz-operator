@@ -30,7 +30,7 @@ import (
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 
-	"github.com/aviznetworks/ones-operator/test/utils"
+	"github.com/aviznetworks/aviz-operator/test/utils"
 )
 
 // namespace where the project is deployed in

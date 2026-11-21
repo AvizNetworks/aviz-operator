@@ -32,8 +32,8 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	onesv1alpha1 "github.com/aviznetworks/ones-operator/api/v1alpha1"
-	"github.com/aviznetworks/ones-operator/internal/onesclient"
+	onesv1alpha1 "github.com/aviznetworks/aviz-operator/api/v1alpha1"
+	"github.com/aviznetworks/aviz-operator/internal/onesclient"
 )
 
 // GPUAllocationReconciler attaches GPU servers, and optionally individual
