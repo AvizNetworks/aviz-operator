@@ -66,7 +66,8 @@ flowchart TB
 
 The other two controllers follow the same pattern:
 
-- **GPUAllocation** waits for its Tenant to be Ready. For each server it records
+- **GPUAllocation** waits for its Tenant to be Ready, or `NotStarted`: ONES
+  configures a new tenant only once servers attach. For each server it records
   ownership in status first, then asks ONES to attach it. With per-GPU scope it
   maps individual GPUs afterwards. Deletion runs in reverse: unmap GPUs, then
   detach servers.

@@ -22,6 +22,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/aviznetworks/ones-gfx-sdk/ones-gfx-sdk-go/ones"
+
 	onesv1alpha1 "github.com/aviznetworks/aviz-operator/api/v1alpha1"
 )
 
@@ -71,6 +73,41 @@ var _ = Describe("GPUAllocation controller", func() {
 		Expect(fakeAPI.UpdateTenantServers(ctx, detach("fab2", "gpu-t1", serverManual))).To(Succeed())
 		Eventually(gone(t), timeout, interval).Should(BeTrue())
 		Expect(fakeAPI.HasTenant("fab2", "gpu-t1")).To(BeFalse())
+	})
+
+	It("attaches servers to a new tenant that ONES has not configured yet", func() {
+		// ONES leaves a new tenant NotStarted until servers attach.
+		setConfigStatus := func(s ones.ConfigStatus) {
+			fakeAPI.mu.Lock()
+			defer fakeAPI.mu.Unlock()
+			fakeAPI.configStatus = s
+		}
+		setConfigStatus(ones.ConfigStatusNotStarted)
+		DeferCleanup(setConfigStatus, ones.ConfigStatusPass)
+
+		t := newTenant("gpu-t4", "fab2")
+		Expect(k8sClient.Create(ctx, t)).To(Succeed())
+		Eventually(func() string {
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(t), t)).To(Succeed())
+			return t.Status.ConfigStatus
+		}, timeout, interval).Should(Equal("NotStarted"))
+
+		a := &onesv1alpha1.GPUAllocation{
+			ObjectMeta: metav1.ObjectMeta{Name: "alloc4", Namespace: testNamespace},
+			Spec: onesv1alpha1.GPUAllocationSpec{
+				TenantRef: "gpu-t4",
+				Servers:   []onesv1alpha1.GPUServer{{Name: serverH00}},
+			},
+		}
+		Expect(k8sClient.Create(ctx, a)).To(Succeed())
+		Eventually(readyReason(a, func() []metav1.Condition { return a.Status.Conditions }), timeout, interval).Should(Equal(reasonReady))
+		Expect(fakeAPI.Servers("fab2", "gpu-t4")).To(Equal([]string{serverH00}))
+		Eventually(readyReason(t, func() []metav1.Condition { return t.Status.Conditions }), timeout, interval).Should(Equal(reasonReady))
+
+		Expect(k8sClient.Delete(ctx, a)).To(Succeed())
+		Eventually(gone(a), timeout, interval).Should(BeTrue())
+		Expect(k8sClient.Delete(ctx, t)).To(Succeed())
+		Eventually(gone(t), timeout, interval).Should(BeTrue())
 	})
 
 	It("maps and unmaps individual GPUs with scope ParticularGPU", func() {

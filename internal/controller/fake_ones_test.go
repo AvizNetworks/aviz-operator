@@ -183,6 +183,10 @@ func (f *fakeONES) UpdateTenantServers(_ context.Context, req ones.UpdateTenantS
 			f.servers[k] = slices.DeleteFunc(f.servers[k], func(x string) bool { return x == s.ServerName })
 		}
 	}
+	// Like ONES, a tenant is configured on the fabric when servers first attach.
+	if t := f.tenants[k]; req.Action == ones.GpuActionAdd && t.ConfigStatus == ones.ConfigStatusNotStarted {
+		t.ConfigStatus = ones.ConfigStatusPass
+	}
 	return nil
 }
 
