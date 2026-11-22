@@ -1,7 +1,6 @@
-# ones-operator
+# aviz-operator
 
-A Kubernetes operator for **Aviz ONES Spectrum-X** fabrics, in the style of
-[netris-operator](https://github.com/netrisai/netris-operator). You declare
+A Kubernetes operator for **Aviz ONES Spectrum-X** fabrics. You declare
 ONES tenants, GPU server allocations and VPC peerings as Kubernetes objects,
 and the operator creates, updates and deletes them in ONES Fabric Manager
 through the [ONES GFX Go SDK](https://github.com/AvizNetworks/ones-gfx-sdk).
@@ -172,15 +171,15 @@ deployment loads them from the Secret `ones-credentials`:
 ## Deploy
 
 ```sh
-make docker-build docker-push IMG=<registry>/ones-operator:<tag>
+make docker-build docker-push IMG=<registry>/aviz-operator:<tag>
 make install                                     # CRDs
-kubectl create namespace ones-operator-system
-kubectl -n ones-operator-system create secret generic ones-credentials \
+kubectl create namespace aviz-operator-system
+kubectl -n aviz-operator-system create secret generic ones-credentials \
   --from-literal=ONES_HOST=https://<ones-host>:8089 \
   --from-literal=ONES_USERNAME=<user> \
   --from-literal=ONES_PASSWORD=<password> \
   --from-literal=ONES_INSECURE=true
-make deploy IMG=<registry>/ones-operator:<tag>
+make deploy IMG=<registry>/aviz-operator:<tag>
 kubectl apply -k config/samples/                  # edit the samples first
 ```
 
@@ -209,11 +208,10 @@ Layout:
 - `internal/controller/`: the Tenant, GPUAllocation and VPCPeering reconcilers, and `fake_ones_test.go`
 - `config/`: kustomize manifests, with samples in `config/samples/`
 
-### Differences from netris-operator
+### Design notes
 
 - It uses current kubebuilder and controller-runtime, with finalizers and
-  `status.conditions`. There is no hidden `*Meta` CRD per resource: the ONES
-  state lives in `status`.
+  `status.conditions`. The ONES state for each resource lives in its `status`.
 - Creates send an idempotency key derived from the object UID. Before each
   attach, the operator records the server in status, so a call that times out
   after ONES completed it is still recognised as the operator's own work.

@@ -3,9 +3,9 @@ kind: Namespace
 metadata:
   labels:
     app.kubernetes.io/managed-by: kustomize
-    app.kubernetes.io/name: ones-operator
+    app.kubernetes.io/name: aviz-operator
     control-plane: controller-manager
-  name: ones-operator-system
+  name: aviz-operator-system
 ---
 apiVersion: apiextensions.k8s.io/v1
 kind: CustomResourceDefinition
@@ -620,18 +620,18 @@ kind: ServiceAccount
 metadata:
   labels:
     app.kubernetes.io/managed-by: kustomize
-    app.kubernetes.io/name: ones-operator
-  name: ones-operator-controller-manager
-  namespace: ones-operator-system
+    app.kubernetes.io/name: aviz-operator
+  name: aviz-operator-controller-manager
+  namespace: aviz-operator-system
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
   labels:
     app.kubernetes.io/managed-by: kustomize
-    app.kubernetes.io/name: ones-operator
-  name: ones-operator-leader-election-role
-  namespace: ones-operator-system
+    app.kubernetes.io/name: aviz-operator
+  name: aviz-operator-leader-election-role
+  namespace: aviz-operator-system
 rules:
 - apiGroups:
   - ""
@@ -670,8 +670,8 @@ kind: ClusterRole
 metadata:
   labels:
     app.kubernetes.io/managed-by: kustomize
-    app.kubernetes.io/name: ones-operator
-  name: ones-operator-gpuallocation-admin-role
+    app.kubernetes.io/name: aviz-operator
+  name: aviz-operator-gpuallocation-admin-role
 rules:
 - apiGroups:
   - ones.aviznetworks.com
@@ -691,8 +691,8 @@ kind: ClusterRole
 metadata:
   labels:
     app.kubernetes.io/managed-by: kustomize
-    app.kubernetes.io/name: ones-operator
-  name: ones-operator-gpuallocation-editor-role
+    app.kubernetes.io/name: aviz-operator
+  name: aviz-operator-gpuallocation-editor-role
 rules:
 - apiGroups:
   - ones.aviznetworks.com
@@ -718,8 +718,8 @@ kind: ClusterRole
 metadata:
   labels:
     app.kubernetes.io/managed-by: kustomize
-    app.kubernetes.io/name: ones-operator
-  name: ones-operator-gpuallocation-viewer-role
+    app.kubernetes.io/name: aviz-operator
+  name: aviz-operator-gpuallocation-viewer-role
 rules:
 - apiGroups:
   - ones.aviznetworks.com
@@ -739,7 +739,7 @@ rules:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
-  name: ones-operator-manager-role
+  name: aviz-operator-manager-role
 rules:
 - apiGroups:
   - ones.aviznetworks.com
@@ -777,7 +777,7 @@ rules:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
-  name: ones-operator-metrics-auth-role
+  name: aviz-operator-metrics-auth-role
 rules:
 - apiGroups:
   - authentication.k8s.io
@@ -795,7 +795,7 @@ rules:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
-  name: ones-operator-metrics-reader
+  name: aviz-operator-metrics-reader
 rules:
 - nonResourceURLs:
   - /metrics
@@ -807,8 +807,8 @@ kind: ClusterRole
 metadata:
   labels:
     app.kubernetes.io/managed-by: kustomize
-    app.kubernetes.io/name: ones-operator
-  name: ones-operator-tenant-admin-role
+    app.kubernetes.io/name: aviz-operator
+  name: aviz-operator-tenant-admin-role
 rules:
 - apiGroups:
   - ones.aviznetworks.com
@@ -828,8 +828,8 @@ kind: ClusterRole
 metadata:
   labels:
     app.kubernetes.io/managed-by: kustomize
-    app.kubernetes.io/name: ones-operator
-  name: ones-operator-tenant-editor-role
+    app.kubernetes.io/name: aviz-operator
+  name: aviz-operator-tenant-editor-role
 rules:
 - apiGroups:
   - ones.aviznetworks.com
@@ -855,8 +855,8 @@ kind: ClusterRole
 metadata:
   labels:
     app.kubernetes.io/managed-by: kustomize
-    app.kubernetes.io/name: ones-operator
-  name: ones-operator-tenant-viewer-role
+    app.kubernetes.io/name: aviz-operator
+  name: aviz-operator-tenant-viewer-role
 rules:
 - apiGroups:
   - ones.aviznetworks.com
@@ -878,8 +878,8 @@ kind: ClusterRole
 metadata:
   labels:
     app.kubernetes.io/managed-by: kustomize
-    app.kubernetes.io/name: ones-operator
-  name: ones-operator-vpcpeering-admin-role
+    app.kubernetes.io/name: aviz-operator
+  name: aviz-operator-vpcpeering-admin-role
 rules:
 - apiGroups:
   - ones.aviznetworks.com
@@ -899,8 +899,8 @@ kind: ClusterRole
 metadata:
   labels:
     app.kubernetes.io/managed-by: kustomize
-    app.kubernetes.io/name: ones-operator
-  name: ones-operator-vpcpeering-editor-role
+    app.kubernetes.io/name: aviz-operator
+  name: aviz-operator-vpcpeering-editor-role
 rules:
 - apiGroups:
   - ones.aviznetworks.com
@@ -926,8 +926,8 @@ kind: ClusterRole
 metadata:
   labels:
     app.kubernetes.io/managed-by: kustomize
-    app.kubernetes.io/name: ones-operator
-  name: ones-operator-vpcpeering-viewer-role
+    app.kubernetes.io/name: aviz-operator
+  name: aviz-operator-vpcpeering-viewer-role
 rules:
 - apiGroups:
   - ones.aviznetworks.com
@@ -949,56 +949,56 @@ kind: RoleBinding
 metadata:
   labels:
     app.kubernetes.io/managed-by: kustomize
-    app.kubernetes.io/name: ones-operator
-  name: ones-operator-leader-election-rolebinding
-  namespace: ones-operator-system
+    app.kubernetes.io/name: aviz-operator
+  name: aviz-operator-leader-election-rolebinding
+  namespace: aviz-operator-system
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
-  name: ones-operator-leader-election-role
+  name: aviz-operator-leader-election-role
 subjects:
 - kind: ServiceAccount
-  name: ones-operator-controller-manager
-  namespace: ones-operator-system
+  name: aviz-operator-controller-manager
+  namespace: aviz-operator-system
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
   labels:
     app.kubernetes.io/managed-by: kustomize
-    app.kubernetes.io/name: ones-operator
-  name: ones-operator-manager-rolebinding
+    app.kubernetes.io/name: aviz-operator
+  name: aviz-operator-manager-rolebinding
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
-  name: ones-operator-manager-role
+  name: aviz-operator-manager-role
 subjects:
 - kind: ServiceAccount
-  name: ones-operator-controller-manager
-  namespace: ones-operator-system
+  name: aviz-operator-controller-manager
+  namespace: aviz-operator-system
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
-  name: ones-operator-metrics-auth-rolebinding
+  name: aviz-operator-metrics-auth-rolebinding
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
-  name: ones-operator-metrics-auth-role
+  name: aviz-operator-metrics-auth-role
 subjects:
 - kind: ServiceAccount
-  name: ones-operator-controller-manager
-  namespace: ones-operator-system
+  name: aviz-operator-controller-manager
+  namespace: aviz-operator-system
 ---
 apiVersion: v1
 kind: Service
 metadata:
   labels:
     app.kubernetes.io/managed-by: kustomize
-    app.kubernetes.io/name: ones-operator
+    app.kubernetes.io/name: aviz-operator
     control-plane: controller-manager
-  name: ones-operator-controller-manager-metrics-service
-  namespace: ones-operator-system
+  name: aviz-operator-controller-manager-metrics-service
+  namespace: aviz-operator-system
 spec:
   ports:
   - name: https
@@ -1006,7 +1006,7 @@ spec:
     protocol: TCP
     targetPort: 8443
   selector:
-    app.kubernetes.io/name: ones-operator
+    app.kubernetes.io/name: aviz-operator
     control-plane: controller-manager
 ---
 apiVersion: apps/v1
@@ -1014,22 +1014,22 @@ kind: Deployment
 metadata:
   labels:
     app.kubernetes.io/managed-by: kustomize
-    app.kubernetes.io/name: ones-operator
+    app.kubernetes.io/name: aviz-operator
     control-plane: controller-manager
-  name: ones-operator-controller-manager
-  namespace: ones-operator-system
+  name: aviz-operator-controller-manager
+  namespace: aviz-operator-system
 spec:
   replicas: 1
   selector:
     matchLabels:
-      app.kubernetes.io/name: ones-operator
+      app.kubernetes.io/name: aviz-operator
       control-plane: controller-manager
   template:
     metadata:
       annotations:
         kubectl.kubernetes.io/default-container: manager
       labels:
-        app.kubernetes.io/name: ones-operator
+        app.kubernetes.io/name: aviz-operator
         control-plane: controller-manager
     spec:
       containers:
@@ -1078,6 +1078,6 @@ spec:
         runAsNonRoot: true
         seccompProfile:
           type: RuntimeDefault
-      serviceAccountName: ones-operator-controller-manager
+      serviceAccountName: aviz-operator-controller-manager
       terminationGracePeriodSeconds: 10
       volumes: []

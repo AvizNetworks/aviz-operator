@@ -1,4 +1,4 @@
-# ones-operator - AI Agent Guide
+# aviz-operator - AI Agent Guide
 
 ## Project Structure
 

@@ -2,7 +2,7 @@ apiVersion: ones.aviznetworks.com/v1alpha1
 kind: GPUAllocation
 metadata:
   labels:
-    app.kubernetes.io/name: ones-operator
+    app.kubernetes.io/name: aviz-operator
     app.kubernetes.io/managed-by: kustomize
   name: tenant1-servers
 spec:
@@ -17,7 +17,7 @@ apiVersion: ones.aviznetworks.com/v1alpha1
 kind: GPUAllocation
 metadata:
   labels:
-    app.kubernetes.io/name: ones-operator
+    app.kubernetes.io/name: aviz-operator
     app.kubernetes.io/managed-by: kustomize
   name: tenant1-gpus
 spec:

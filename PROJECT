@@ -6,7 +6,7 @@ cliVersion: 4.16.0
 domain: aviznetworks.com
 layout:
 - go.kubebuilder.io/v4
-projectName: ones-operator
+projectName: aviz-operator
 repo: github.com/aviznetworks/aviz-operator
 resources:
 - api:
