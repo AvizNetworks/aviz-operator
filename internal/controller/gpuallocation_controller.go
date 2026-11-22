@@ -81,7 +81,10 @@ func (r *GPUAllocationReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 	if !tenant.DeletionTimestamp.IsZero() {
 		return r.wait(ctx, alloc, reasonTenantNotReady, "Tenant is being deleted")
 	}
-	if !isTrue(tenant.Status.Conditions, conditionReady) {
+	// ONES configures a new tenant only once servers attach, so NotStarted
+	// means it is waiting for this allocation rather than not ready.
+	if !isTrue(tenant.Status.Conditions, conditionReady) &&
+		tenant.Status.ConfigStatus != configStatusString(ones.ConfigStatusNotStarted) {
 		return r.wait(ctx, alloc, reasonTenantNotReady, "waiting for Tenant to be Ready")
 	}
 	fabric, tname := tenant.Spec.Fabric, tenant.ONESName()

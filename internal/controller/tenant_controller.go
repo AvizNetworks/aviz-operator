@@ -120,6 +120,9 @@ func (r *TenantReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	case ones.ConfigStatusFail:
 		setReady(&tenant.Status.Conditions, tenant.Generation, false, reasonConfigurationFailed, "ONES reports the tenant configuration failed")
 		result.RequeueAfter = errorInterval
+	case ones.ConfigStatusNotStarted:
+		setReady(&tenant.Status.Conditions, tenant.Generation, false, reasonConfiguring, "ONES configures the tenant once servers are attached")
+		result.RequeueAfter = pollInterval
 	default:
 		setReady(&tenant.Status.Conditions, tenant.Generation, false, reasonConfiguring, "ONES is applying the tenant configuration")
 		result.RequeueAfter = pollInterval
