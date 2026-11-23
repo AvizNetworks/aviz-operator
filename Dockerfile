@@ -10,8 +10,12 @@ WORKDIR /workspace
 COPY go.mod go.mod
 COPY go.sum go.sum
 # cache deps before building and copying source so that we don't need to re-download as much
-# and so that source changes don't invalidate our downloaded layer
-RUN go mod download
+# and so that source changes don't invalidate our downloaded layer.
+# The ONES SDK is a private module, fetched over the SSH key forwarded by `docker build --ssh`.
+ENV GOPRIVATE=github.com/aviznetworks/*
+RUN --mount=type=ssh mkdir -p -m 0700 /root/.ssh && ssh-keyscan github.com >> /root/.ssh/known_hosts && \
+    git config --global url."git@github.com:aviznetworks/".insteadOf "https://github.com/aviznetworks/" && \
+    go mod download
 
 # Copy the Go source (relies on .dockerignore to filter)
 COPY . .

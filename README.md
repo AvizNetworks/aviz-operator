@@ -163,7 +163,7 @@ deployment loads them from the Secret `ones-credentials`:
 
 | Variable | Required | Meaning |
 |---|---|---|
-| `ONES_HOST` | yes | Root URL, e.g. `https://10.4.5.76:8089` |
+| `ONES_HOST` | yes | ONES web address (the gateway), e.g. `https://10.4.5.61`. FM-direct calls use port 8443 on the same host |
 | `ONES_USERNAME` | yes | ONES user |
 | `ONES_PASSWORD` | yes | ONES password |
 | `ONES_INSECURE` | no | `true` skips TLS certificate verification (self-signed certificates) |
@@ -172,11 +172,11 @@ deployment loads them from the Secret `ones-credentials`:
 ## Deploy
 
 ```sh
-make docker-build docker-push IMG=<registry>/aviz-operator:<tag>
+make docker-build docker-push IMG=<registry>/aviz-operator:<tag>   # needs SSH access to the ONES SDK, see below
 make install                                     # CRDs
 kubectl create namespace aviz-operator-system
 kubectl -n aviz-operator-system create secret generic ones-credentials \
-  --from-literal=ONES_HOST=https://<ones-host>:8089 \
+  --from-literal=ONES_HOST=https://<ones-host> \
   --from-literal=ONES_USERNAME=<user> \
   --from-literal=ONES_PASSWORD=<password> \
   --from-literal=ONES_INSECURE=true
@@ -187,11 +187,15 @@ kubectl apply -k config/samples/                  # edit the samples first
 `make build-installer IMG=…` writes a single `dist/install.yaml`. The Secret
 still has to be created separately.
 
+The ONES SDK is a private module, so `make docker-build` forwards an SSH agent
+to the build. Without an agent, pass a key that can read the SDK repository:
+`make docker-build IMG=… DOCKER_SSH=default=$HOME/.ssh/id_ed25519`.
+
 To run locally against your current kubeconfig:
 
 ```sh
 make install
-ONES_HOST=https://<ones-host>:8089 ONES_USERNAME=<user> ONES_PASSWORD=<password> ONES_INSECURE=true make run
+ONES_HOST=https://<ones-host> ONES_USERNAME=<user> ONES_PASSWORD=<password> ONES_INSECURE=true make run
 ```
 
 ## Development
