@@ -96,8 +96,8 @@ func ConfigFromEnv() (Config, error) {
 }
 
 // Client implements API on top of the ONES GFX SDK. It logs in lazily, so the
-// manager starts even while ONES is unreachable; the SDK refreshes the token
-// on its own after that.
+// manager starts even while ONES is unreachable, and logs in again when ONES
+// rejects an expired session (see call).
 type Client struct {
 	cfg Config
 
@@ -127,13 +127,36 @@ func (o *Client) client() (*ones.Client, error) {
 	return c, nil
 }
 
-// GetTenant returns nil, nil when the tenant does not exist.
-func (o *Client) GetTenant(ctx context.Context, fabric, name string) (*ones.Tenant, error) {
+// call runs fn with the logged-in client. ONES answers an expired session with
+// 403, which the SDK does not refresh on, so on an authentication error call
+// logs in again and retries once. ONES rejected the first attempt, so the retry
+// cannot repeat a change.
+func (o *Client) call(fn func(*ones.Client) error) error {
 	c, err := o.client()
 	if err != nil {
-		return nil, err
+		return err
 	}
-	t, err := ones.GetTenant(ctx, c, fabric, name)
+	if err = fn(c); !isAuth(err) {
+		return err
+	}
+	o.mu.Lock()
+	if o.c == c {
+		o.c = nil
+	}
+	o.mu.Unlock()
+	if c, err = o.client(); err != nil {
+		return err
+	}
+	return fn(c)
+}
+
+// GetTenant returns nil, nil when the tenant does not exist.
+func (o *Client) GetTenant(ctx context.Context, fabric, name string) (*ones.Tenant, error) {
+	var t *ones.Tenant
+	err := o.call(func(c *ones.Client) (err error) {
+		t, err = ones.GetTenant(ctx, c, fabric, name)
+		return err
+	})
 	if IsNotFound(err) {
 		return nil, nil
 	}
@@ -141,48 +164,40 @@ func (o *Client) GetTenant(ctx context.Context, fabric, name string) (*ones.Tena
 }
 
 func (o *Client) CreateTenant(ctx context.Context, req ones.CreateTenantRequest, idempotencyKey string) error {
-	c, err := o.client()
-	if err != nil {
+	return o.call(func(c *ones.Client) error {
+		_, err := ones.CreateTenantWith(ctx, c, req, ones.WithIdempotencyKey(idempotencyKey))
 		return err
-	}
-	_, err = ones.CreateTenantWith(ctx, c, req, ones.WithIdempotencyKey(idempotencyKey))
-	return err
+	})
 }
 
 func (o *Client) DeleteTenant(ctx context.Context, fabric, name string) error {
-	c, err := o.client()
-	if err != nil {
+	return o.call(func(c *ones.Client) error {
+		_, err := ones.DeleteTenant(ctx, c, fabric, name)
 		return err
-	}
-	_, err = ones.DeleteTenant(ctx, c, fabric, name)
-	return err
+	})
 }
 
 func (o *Client) UpdateTenantServers(ctx context.Context, req ones.UpdateTenantServersRequest) error {
-	c, err := o.client()
-	if err != nil {
+	return o.call(func(c *ones.Client) error {
+		_, err := ones.UpdateTenantWith(ctx, c, req)
 		return err
-	}
-	_, err = ones.UpdateTenantWith(ctx, c, req)
-	return err
+	})
 }
 
 func (o *Client) ModifyGpuAllocations(ctx context.Context, req ones.ModifyAllocationsRequest) error {
-	c, err := o.client()
-	if err != nil {
+	return o.call(func(c *ones.Client) error {
+		_, err := ones.ModifyGpuAllocationsWith(ctx, c, req)
 		return err
-	}
-	_, err = ones.ModifyGpuAllocationsWith(ctx, c, req)
-	return err
+	})
 }
 
 // GetVpcPeering returns nil, nil when the peering does not exist.
 func (o *Client) GetVpcPeering(ctx context.Context, fabric, name string) (*ones.VPCPeering, error) {
-	c, err := o.client()
-	if err != nil {
-		return nil, err
-	}
-	p, err := ones.GetVpcPeering(ctx, c, fabric, name)
+	var p *ones.VPCPeering
+	err := o.call(func(c *ones.Client) (err error) {
+		p, err = ones.GetVpcPeering(ctx, c, fabric, name)
+		return err
+	})
 	if IsNotFound(err) {
 		return nil, nil
 	}
@@ -190,21 +205,22 @@ func (o *Client) GetVpcPeering(ctx context.Context, fabric, name string) (*ones.
 }
 
 func (o *Client) CreateVpcPeering(ctx context.Context, fabric, name, vpc, peerVpc, idempotencyKey string) error {
-	c, err := o.client()
-	if err != nil {
+	return o.call(func(c *ones.Client) error {
+		_, err := ones.CreateVpcPeering(ctx, c, fabric, name, vpc, peerVpc, ones.WithIdempotencyKey(idempotencyKey))
 		return err
-	}
-	_, err = ones.CreateVpcPeering(ctx, c, fabric, name, vpc, peerVpc, ones.WithIdempotencyKey(idempotencyKey))
-	return err
+	})
 }
 
 func (o *Client) DeleteVpcPeering(ctx context.Context, fabric, name, vpc, peerVpc string) error {
-	c, err := o.client()
-	if err != nil {
+	return o.call(func(c *ones.Client) error {
+		_, err := ones.DeleteVpcPeering(ctx, c, fabric, name, vpc, peerVpc)
 		return err
-	}
-	_, err = ones.DeleteVpcPeering(ctx, c, fabric, name, vpc, peerVpc)
-	return err
+	})
+}
+
+func isAuth(err error) bool {
+	var a *ones.AuthenticationError
+	return errors.As(err, &a)
 }
 
 // IsNotFound reports whether err is a ONES 404.
