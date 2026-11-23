@@ -121,9 +121,12 @@ run: manifests generate fmt vet ## Run a controller from your host.
 # More info: https://docs.docker.com/develop/develop-images/build_enhancements/
 # Override BASE_IMAGE to build from another registry, e.g.
 # make docker-build IMG=<img> BASE_IMAGE=docker.io/library/golang:1.26
+# The build fetches the private ONES SDK over SSH: DOCKER_SSH is the agent (default)
+# or a key with access to it, e.g. DOCKER_SSH=default=$HOME/.ssh/id_ed25519
+DOCKER_SSH ?= default
 .PHONY: docker-build
 docker-build: ## Build docker image with the manager.
-	$(CONTAINER_TOOL) build $(if $(BASE_IMAGE),--build-arg BASE_IMAGE=$(BASE_IMAGE)) -t ${IMG} .
+	DOCKER_BUILDKIT=1 $(CONTAINER_TOOL) build --ssh $(DOCKER_SSH) $(if $(BASE_IMAGE),--build-arg BASE_IMAGE=$(BASE_IMAGE)) -t ${IMG} .
 
 .PHONY: docker-push
 docker-push: ## Push docker image with the manager.
