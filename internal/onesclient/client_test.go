@@ -21,10 +21,95 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/aviznetworks/ones-gfx-sdk/ones-gfx-sdk-go/ones"
 )
+
+// fakeOperationsServer answers login and an async VPC peering create with
+// operation op-1, which reports RUNNING twice and then finalStatus with HTTP
+// status finalCode.
+func fakeOperationsServer(t *testing.T, polls *atomic.Int32, finalStatus string, finalCode int) *httptest.Server {
+	t.Helper()
+	return httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case r.URL.Path == "/api/user/login":
+			_, _ = w.Write([]byte(`{"data":{"message":"ok","token":"token-1","isPwdResetNeeded":false}}`))
+		case r.URL.Path == "/api/fm/fabrics/fab1/vpcpeering" && r.Method == http.MethodPost:
+			if !strings.Contains(r.Header.Get("Prefer"), "respond-async") {
+				t.Errorf("create sent Prefer %q, want respond-async", r.Header.Get("Prefer"))
+			}
+			if r.Header.Get("Idempotency-Key") != "key-1" {
+				t.Errorf("create sent Idempotency-Key %q, want key-1", r.Header.Get("Idempotency-Key"))
+			}
+			w.WriteHeader(http.StatusAccepted)
+			_, _ = w.Write([]byte(`{"status":"success","message":"Accepted","data":{"operationId":"op-1","status":"PENDING"}}`))
+		case r.URL.Path == "/api/fm/operations/op-1":
+			status, code := "RUNNING", http.StatusOK
+			if polls.Add(1) > 2 {
+				status, code = finalStatus, finalCode
+			}
+			_, _ = fmt.Fprintf(w, `{"id":"op-1","status":%q,"errorMessage":"peering failed","httpStatusCode":%d}`, status, code)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+}
+
+// TestCreateVpcPeeringWaitsForOperation checks that a peering is created as an
+// async operation, polled until it finishes, and that a failed operation keeps
+// the error type its HTTP status implies.
+func TestCreateVpcPeeringWaitsForOperation(t *testing.T) {
+	defer func(d time.Duration) { operationPollInterval = d }(operationPollInterval)
+	operationPollInterval = time.Millisecond
+
+	cases := []struct {
+		name        string
+		finalStatus string
+		finalCode   int
+		check       func(error) bool
+	}{
+		{"success", "SUCCESS", http.StatusOK, func(err error) bool { return err == nil }},
+		{"already exists", "FAILED", http.StatusConflict, IsConflict},
+		{"bad request", "FAILED", http.StatusBadRequest, IsPermanent},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var polls atomic.Int32
+			srv := fakeOperationsServer(t, &polls, tc.finalStatus, tc.finalCode)
+			defer srv.Close()
+			c := New(Config{Host: srv.URL, Username: "u", Password: "p", Insecure: true, CallTimeout: 10 * time.Second})
+			err := c.CreateVpcPeering(context.Background(), "fab1", "p1", "vpc-a", "vpc-b", "key-1")
+			if !tc.check(err) {
+				t.Fatalf("CreateVpcPeering error = %v", err)
+			}
+			if got := polls.Load(); got != 3 {
+				t.Errorf("operation polled %d times, want 3", got)
+			}
+		})
+	}
+}
+
+// TestRouteMissing checks that the web server's own 404 (an FM without the
+// route) is told apart from FM's "not found" answer.
+func TestRouteMissing(t *testing.T) {
+	webServer404 := &ones.NotFoundError{APIError: ones.APIError{StatusCode: http.StatusNotFound,
+		ResponseBody: map[string]any{"timestamp": "2026-11-22T00:53:21Z", "status": 404.0, "path": "/fabrics/f/vpcpeering/p"}}}
+	fm404 := &ones.NotFoundError{APIError: ones.APIError{StatusCode: http.StatusNotFound,
+		ResponseBody: map[string]any{"status": "error", "error": map[string]any{"code": "VPC_PEERING_NOT_FOUND"}}}}
+	bare404 := &ones.NotFoundError{APIError: ones.APIError{StatusCode: http.StatusNotFound}}
+
+	if !routeMissing(webServer404) {
+		t.Error("web server 404 not recognised as a missing route")
+	}
+	if routeMissing(fm404) || routeMissing(bare404) {
+		t.Error("FM's own 404 taken for a missing route")
+	}
+}
 
 // TestLogsInAgainAfterExpiredSession checks that a 403 for an expired session
 // leads to a new login and a successful retry, as ONES does not answer 401.

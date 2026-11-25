@@ -22,6 +22,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"strconv"
 	"strings"
@@ -199,16 +200,104 @@ func (o *Client) GetVpcPeering(ctx context.Context, fabric, name string) (*ones.
 		return err
 	})
 	if IsNotFound(err) {
+		if routeMissing(err) {
+			return nil, errPeeringReadsUnsupported
+		}
 		return nil, nil
 	}
 	return p, err
 }
 
+// CreateVpcPeering submits the peering as an async ONES operation and waits for
+// it: FM can take over a minute to configure one, longer than the ONES gateway
+// waits for a synchronous call.
 func (o *Client) CreateVpcPeering(ctx context.Context, fabric, name, vpc, peerVpc, idempotencyKey string) error {
-	return o.call(func(c *ones.Client) error {
-		_, err := ones.CreateVpcPeering(ctx, c, fabric, name, vpc, peerVpc, ones.WithIdempotencyKey(idempotencyKey))
+	var op *ones.OperationAccepted
+	err := o.call(func(c *ones.Client) (err error) {
+		op, err = ones.CreateVpcPeeringAsync(ctx, c, fabric, name, vpc, peerVpc, ones.WithIdempotencyKey(idempotencyKey))
 		return err
 	})
+	if err != nil || op == nil || op.OperationID == "" {
+		return err
+	}
+	return o.awaitOperation(ctx, op.OperationID)
+}
+
+// awaitOperation polls an async ONES operation until it succeeds or fails,
+// within the call timeout.
+func (o *Client) awaitOperation(ctx context.Context, id string) error {
+	if o.cfg.CallTimeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, o.cfg.CallTimeout)
+		defer cancel()
+	}
+	for {
+		var st *ones.OperationStatusItem
+		err := o.call(func(c *ones.Client) (err error) {
+			st, err = ones.GetOperation(ctx, c, id)
+			return err
+		})
+		if err != nil {
+			return fmt.Errorf("ONES operation %s: %w", id, err)
+		}
+		switch ones.OperationStatus(strings.ToUpper(st.Status)) {
+		case ones.OperationStatusSuccess:
+			return nil
+		case ones.OperationStatusFailed, ones.OperationStatusFailure:
+			return operationError(st)
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("ONES operation %s still %s: %w", id, st.Status, ctx.Err())
+		case <-time.After(operationPollInterval):
+		}
+	}
+}
+
+// operationPollInterval is how often awaitOperation polls. Variable so tests
+// can shorten it.
+var operationPollInterval = 2 * time.Second
+
+// operationError turns a failed operation into the error its HTTP status
+// would have produced, so IsConflict and IsPermanent keep working.
+func operationError(st *ones.OperationStatusItem) error {
+	apiErr := ones.APIError{Message: st.ErrorMessage}
+	if apiErr.Message == "" {
+		apiErr.Message = "ONES operation " + st.ID + " failed"
+	}
+	if st.HTTPStatusCode != nil {
+		apiErr.StatusCode = *st.HTTPStatusCode
+	}
+	switch apiErr.StatusCode {
+	case http.StatusBadRequest:
+		return &ones.BadRequestError{APIError: apiErr}
+	case http.StatusNotFound:
+		return &ones.NotFoundError{APIError: apiErr}
+	case http.StatusConflict:
+		return &ones.ConflictError{APIError: apiErr}
+	}
+	return &apiErr
+}
+
+// errPeeringReadsUnsupported is returned when FM has no VPC peering read API.
+var errPeeringReadsUnsupported = errors.New(
+	"this ONES Fabric Manager cannot read VPC peerings; VPC peering needs FM 4.5.0 or later")
+
+// routeMissing reports whether a 404 came from the web server because the
+// route does not exist, rather than from FM: FM's 404s carry an error code,
+// the web server's carry its own "timestamp" and "path" fields.
+func routeMissing(err error) bool {
+	var nf *ones.NotFoundError
+	if !errors.As(err, &nf) {
+		return false
+	}
+	body, ok := nf.ResponseBody.(map[string]any)
+	if !ok {
+		return false
+	}
+	_, hasPath := body["path"]
+	_, hasTimestamp := body["timestamp"]
+	return hasPath && hasTimestamp
 }
 
 func (o *Client) DeleteVpcPeering(ctx context.Context, fabric, name, vpc, peerVpc string) error {
