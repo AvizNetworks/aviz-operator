@@ -144,8 +144,18 @@ metadata:
 spec:
   fabric: Fab101
   vpc: tenant1-Fab101-north-south
-  peerVpc: Fab101-Storage
+  peerVpc: Fab101-Storage-VPC
 ```
+
+VPC peering needs ONES Fabric Manager 4.5.0 or later, which can read
+peerings back; with an older FM the VPCPeering reports that in its Ready
+condition and nothing is created. FM can take over a minute to configure a
+peering, so the operator submits it as an async ONES operation and polls it.
+
+To find the names: a tenant's VPC is `vpc` in
+`GET /fabrics/{fabric}/tenants/{tenant}/vpcpeering` (usually
+`<tenant>-<fabric>-north-south`), and the fabric's default storage VPC is
+`defaultStorageName` in `GET /fabrics`.
 
 ### Existing ONES objects
 
