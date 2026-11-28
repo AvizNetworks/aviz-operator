@@ -15,3 +15,6 @@
 # Re-include Go module files
 !go.mod
 !go.sum
+
+# Re-include the OLM bundle for bundle.Dockerfile (make bundle-build)
+!bundle

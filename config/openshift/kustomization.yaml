@@ -1,0 +1,40 @@
+# Deploys the operator on OpenShift without cert-manager: the OpenShift service
+# CA issues the webhook serving certificate and injects its CA into the
+# ValidatingWebhookConfiguration. Used by `make deploy-openshift`.
+resources:
+- ../default
+
+patches:
+# Drop the cert-manager objects from config/default.
+- patch: |-
+    $patch: delete
+    apiVersion: cert-manager.io/v1
+    kind: Issuer
+    metadata:
+      name: aviz-operator-selfsigned-issuer
+      namespace: aviz-operator-system
+- patch: |-
+    $patch: delete
+    apiVersion: cert-manager.io/v1
+    kind: Certificate
+    metadata:
+      name: aviz-operator-serving-cert
+      namespace: aviz-operator-system
+# The service CA writes the serving certificate to the Secret the deployment
+# mounts (webhook-server-cert)...
+- target:
+    kind: Service
+    name: aviz-operator-webhook-service
+  patch: |-
+    - op: add
+      path: /metadata/annotations
+      value:
+        service.beta.openshift.io/serving-cert-secret-name: webhook-server-cert
+# ...and its CA into the webhook configuration.
+- target:
+    kind: ValidatingWebhookConfiguration
+  patch: |-
+    - op: replace
+      path: /metadata/annotations
+      value:
+        service.beta.openshift.io/inject-cabundle: "true"

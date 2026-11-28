@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/aviznetworks/ones-gfx-sdk/ones-gfx-sdk-go/ones"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -57,9 +58,24 @@ func (r *VPCPeeringReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 			return ctrl.Result{}, nil
 		}
 		if p.Spec.DeletionPolicy != onesv1alpha1.DeletionPolicyRetain && r.ownsRemote(p) {
-			log.Info("deleting ONES VPC peering", "fabric", fabric, "peering", name)
-			if err := r.ONES.DeleteVpcPeering(ctx, fabric, name, p.Spec.VPC, p.Spec.PeerVPC); err != nil && !onesclient.IsNotFound(err) {
-				return r.onesError(ctx, p, base, fmt.Sprintf("delete peering: %v", err))
+			// Delete only a peering that exists: ONES answers 400, not 404, for
+			// one it refused to create, such as with an unknown VPC. An FM that
+			// cannot read peerings gets the delete regardless.
+			remote, err := r.ONES.GetVpcPeering(ctx, fabric, name)
+			if err != nil && !onesclient.IsPeeringReadsUnsupported(err) {
+				return r.onesError(ctx, p, base, fmt.Sprintf("get peering: %v", err))
+			}
+			if remote != nil || err != nil {
+				// Name the pair ONES holds when it reports one: an adopted
+				// peering can join other VPCs than the spec names.
+				vpc, peer := p.Spec.VPC, p.Spec.PeerVPC
+				if a, b, ok := remotePair(remote); ok {
+					vpc, peer = a, b
+				}
+				log.Info("deleting ONES VPC peering", "fabric", fabric, "peering", name)
+				if err := r.ONES.DeleteVpcPeering(ctx, fabric, name, vpc, peer); err != nil && !onesclient.IsNotFound(err) {
+					return r.onesError(ctx, p, base, fmt.Sprintf("delete peering: %v", err))
+				}
 			}
 		}
 		controllerutil.RemoveFinalizer(p, finalizerName)
@@ -113,9 +129,9 @@ func (r *VPCPeeringReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		}
 	}
 
-	if remote.Vpc != "" && remote.PeerVpc != "" && !samePair(remote.Vpc, remote.PeerVpc, p.Spec.VPC, p.Spec.PeerVPC) {
+	if a, b, ok := remotePair(remote); ok && !samePair(a, b, p.Spec.VPC, p.Spec.PeerVPC) {
 		setReady(&p.Status.Conditions, p.Generation, false, reasonInvalidSpec, fmt.Sprintf(
-			"ONES peering %q joins %s and %s, not %s and %s", name, remote.Vpc, remote.PeerVpc, p.Spec.VPC, p.Spec.PeerVPC))
+			"ONES peering %q joins %s and %s, not %s and %s", name, a, b, p.Spec.VPC, p.Spec.PeerVPC))
 		return ctrl.Result{RequeueAfter: resyncInterval}, r.patchStatus(ctx, p, base)
 	}
 
@@ -131,6 +147,20 @@ func (r *VPCPeeringReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 // ownsRemote reports whether the operator created or adopted the peering.
 func (r *VPCPeeringReconciler) ownsRemote(p *onesv1alpha1.VPCPeering) bool {
 	return p.Annotations[createRequestedAnnotation] == annotationTrue || p.Annotations[adoptAnnotation] == annotationTrue
+}
+
+// remotePair returns the two VPCs a peering read from ONES joins. A read by
+// name reports them as Vpcs; a per-tenant read as Vpc and PeerVpc.
+func remotePair(p *ones.VPCPeering) (string, string, bool) {
+	switch {
+	case p == nil:
+		return "", "", false
+	case len(p.Vpcs) == 2:
+		return p.Vpcs[0], p.Vpcs[1], true
+	case p.Vpc != "" && p.PeerVpc != "":
+		return p.Vpc, p.PeerVpc, true
+	}
+	return "", "", false
 }
 
 func samePair(a, b, x, y string) bool {

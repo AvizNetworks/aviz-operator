@@ -93,6 +93,8 @@ spec:
             - message: VPCPeering spec is immutable; delete and recreate it to change
                 it
               rule: self == oldSelf
+            - message: vpc and peerVpc must be different VPCs
+              rule: self.vpc != self.peerVpc
           status:
             description: VPCPeeringStatus defines the observed state of VPCPeering.
             properties:

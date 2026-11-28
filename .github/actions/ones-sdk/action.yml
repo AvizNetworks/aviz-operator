@@ -1,0 +1,29 @@
+name: ONES SDK access
+description: >-
+  Lets go and docker builds fetch the private ONES SDK
+  (github.com/aviznetworks/ones-gfx-sdk) over SSH, with a deploy key that can
+  read it.
+
+inputs:
+  ssh-key:
+    description: Private SSH key with read access to AvizNetworks/ones-gfx-sdk
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Load the SSH key and point Go at it
+      shell: bash
+      env:
+        SSH_KEY: ${{ inputs.ssh-key }}
+      run: |
+        if [ -z "$SSH_KEY" ]; then
+          echo "::error::Set the ONES_SDK_SSH_KEY secret to a key that can read AvizNetworks/ones-gfx-sdk"
+          exit 1
+        fi
+        eval "$(ssh-agent -s)"
+        echo "SSH_AUTH_SOCK=$SSH_AUTH_SOCK" >> "$GITHUB_ENV"
+        ssh-add - <<< "$SSH_KEY"
+        mkdir -p ~/.ssh && ssh-keyscan github.com >> ~/.ssh/known_hosts
+        git config --global url."git@github.com:aviznetworks/".insteadOf "https://github.com/aviznetworks/"
+        echo "GOPRIVATE=github.com/aviznetworks/*" >> "$GITHUB_ENV"

@@ -1,0 +1,1189 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: kustomize
+    app.kubernetes.io/name: aviz-operator
+    control-plane: controller-manager
+  name: aviz-operator-system
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.22.0
+  name: gpuallocations.ones.aviznetworks.com
+spec:
+  group: ones.aviznetworks.com
+  names:
+    kind: GPUAllocation
+    listKind: GPUAllocationList
+    plural: gpuallocations
+    shortNames:
+    - oga
+    singular: gpuallocation
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.tenantRef
+      name: Tenant
+      type: string
+    - jsonPath: .spec.scope
+      name: Scope
+      type: string
+    - jsonPath: .status.conditions[?(@.type=="Ready")].status
+      name: Ready
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: GPUAllocation attaches GPU servers, or individual GPUs, to a
+          Tenant.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: |-
+              GPUAllocationSpec defines which GPU servers (and, optionally, which GPUs on
+              them) are attached to a tenant. The operator adds servers and GPUs that are
+              listed and removes those it added that are no longer listed. Servers
+              attached to the tenant by other means are never touched.
+            properties:
+              scope:
+                default: WholeServer
+                description: |-
+                  Scope is WholeServer (the default) to attach whole servers, or
+                  ParticularGPU to attach servers and then map individual GPUs to the
+                  tenant. ParticularGPU is valid only on externally managed fabrics.
+                enum:
+                - WholeServer
+                - ParticularGPU
+                type: string
+              servers:
+                description: Servers is the desired set of servers.
+                items:
+                  description: GPUServer is one GPU server attached to the tenant.
+                  properties:
+                    gpus:
+                      description: |-
+                        GPUs lists the GPU ids (for example G0, G1) to map to the tenant.
+                        Required with scope ParticularGPU and ignored with WholeServer.
+                      items:
+                        type: string
+                      type: array
+                      x-kubernetes-list-type: set
+                    name:
+                      description: Name is the server's hostname as ONES knows it.
+                      minLength: 1
+                      type: string
+                    scaleUnitIndex:
+                      description: |-
+                        ScaleUnitIndex is the server's scale-unit index (the outer key of the
+                        ONES suid map). Used only with scope ParticularGPU. Defaults to "0".
+                      pattern: ^[0-9]+$
+                      type: string
+                    shared:
+                      description: |-
+                        Shared attaches the server in shared mode, so several tenants can each
+                        take some of its GPUs. Omit to keep ONES's default.
+                      type: boolean
+                  required:
+                  - name
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - name
+                x-kubernetes-list-type: map
+              tenantRef:
+                description: TenantRef is the name of a Tenant in the same namespace.
+                minLength: 1
+                type: string
+            required:
+            - tenantRef
+            type: object
+            x-kubernetes-validations:
+            - message: tenantRef is immutable
+              rule: self.tenantRef == oldSelf.tenantRef
+            - message: scope is immutable
+              rule: self.scope == oldSelf.scope
+            - message: every server needs gpus when scope is ParticularGPU
+              rule: self.scope != 'ParticularGPU' || self.servers.all(s, has(s.gpus)
+                && size(s.gpus) > 0)
+          status:
+            description: GPUAllocationStatus defines the observed state of GPUAllocation.
+            properties:
+              appliedServers:
+                description: |-
+                  AppliedServers is what this object has attached in ONES. The operator
+                  detaches only what is recorded here.
+                items:
+                  description: |-
+                    AppliedServer records a server, and the GPUs on it, that this
+                    GPUAllocation attached in ONES.
+                  properties:
+                    gpus:
+                      items:
+                        type: string
+                      type: array
+                    name:
+                      type: string
+                    scaleUnitIndex:
+                      type: string
+                  required:
+                  - name
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - name
+                x-kubernetes-list-type: map
+              conditions:
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
+              fabric:
+                description: |-
+                  Fabric and TenantName are the ONES tenant this allocation was applied
+                  to, kept so cleanup works even after the Tenant object is gone.
+                type: string
+              observedGeneration:
+                format: int64
+                type: integer
+              tenantName:
+                type: string
+            type: object
+        required:
+        - spec
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.22.0
+  name: tenants.ones.aviznetworks.com
+spec:
+  group: ones.aviznetworks.com
+  names:
+    kind: Tenant
+    listKind: TenantList
+    plural: tenants
+    shortNames:
+    - ot
+    singular: tenant
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.fabric
+      name: Fabric
+      type: string
+    - jsonPath: .status.configStatus
+      name: Config
+      type: string
+    - jsonPath: .status.gpusAllocated
+      name: GPUs
+      type: integer
+    - jsonPath: .status.conditions[?(@.type=="Ready")].status
+      name: Ready
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: Tenant is a ONES Spectrum-X tenant on one fabric.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: |-
+              TenantSpec defines the desired state of a ONES Spectrum-X tenant.
+
+              ONES has no API to change a tenant's description, GPU quota or sharing mode
+              after creation, so every field is immutable. Delete and recreate the Tenant
+              to change them.
+            properties:
+              deletionPolicy:
+                default: Delete
+                description: |-
+                  DeletionPolicy says what happens to the ONES tenant when this object is
+                  deleted. Delete (the default) removes it from ONES; Retain leaves it.
+                enum:
+                - Delete
+                - Retain
+                type: string
+              description:
+                description: Description is a free-form description stored in ONES.
+                type: string
+              fabric:
+                description: Fabric is the ONES fabric the tenant lives on.
+                minLength: 1
+                type: string
+              maxGpusAllowed:
+                description: |-
+                  MaxGpusAllowed is the tenant's GPU quota: a positive number, or -1 for
+                  no cap. ONES Fabric Manager 4.5 refuses a tenant without one, so the
+                  admission webhook requires it on new Tenants.
+                type: integer
+                x-kubernetes-validations:
+                - message: maxGpusAllowed must be -1 (unlimited) or a positive number
+                  rule: self == -1 || self > 0
+              shared:
+                description: Shared marks the tenant as shared. Omit to take the ONES
+                  default.
+                type: boolean
+              tenantName:
+                description: TenantName is the tenant's name in ONES. Defaults to
+                  metadata.name.
+                type: string
+            required:
+            - fabric
+            type: object
+            x-kubernetes-validations:
+            - message: Tenant spec is immutable; delete and recreate the Tenant to
+                change it
+              rule: self == oldSelf
+          status:
+            description: TenantStatus defines the observed state of Tenant.
+            properties:
+              allottedServers:
+                description: |-
+                  AllottedServers lists every server ONES has attached to the tenant,
+                  whether or not a GPUAllocation in this cluster attached it.
+                items:
+                  type: string
+                type: array
+              conditions:
+                description: |-
+                  Conditions: Ready is True once the tenant exists in ONES and its
+                  configuration has reached the devices.
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
+              configStatus:
+                description: |-
+                  ConfigStatus is the device configuration state reported by ONES:
+                  Fail, Pass, NotStarted, InProgress, BrownField or Skipped.
+                type: string
+              gpusAllocated:
+                description: GpusAllocated is the number of GPUs ONES reports as allocated.
+                type: integer
+              id:
+                description: ID is the tenant's numeric id in ONES.
+                format: int64
+                type: integer
+              observedGeneration:
+                description: ObservedGeneration is the spec generation the status
+                  reflects.
+                format: int64
+                type: integer
+              vlanId:
+                type: integer
+              vlanSubnetCPU:
+                type: string
+              vlanSubnetStorage:
+                type: string
+              vniId:
+                type: integer
+            type: object
+        required:
+        - spec
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.22.0
+  name: vpcpeerings.ones.aviznetworks.com
+spec:
+  group: ones.aviznetworks.com
+  names:
+    kind: VPCPeering
+    listKind: VPCPeeringList
+    plural: vpcpeerings
+    shortNames:
+    - ovp
+    singular: vpcpeering
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.fabric
+      name: Fabric
+      type: string
+    - jsonPath: .spec.vpc
+      name: VPC
+      type: string
+    - jsonPath: .spec.peerVpc
+      name: Peer
+      type: string
+    - jsonPath: .status.conditions[?(@.type=="Ready")].status
+      name: Ready
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: VPCPeering leaks routes between two VPCs on a ONES fabric.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: |-
+              VPCPeeringSpec defines a route leak between two VPCs on a fabric. ONES has
+              no update call for a peering, so the spec is immutable.
+            properties:
+              deletionPolicy:
+                default: Delete
+                description: |-
+                  DeletionPolicy says what happens to the ONES peering when this object
+                  is deleted. Delete (the default) removes it; Retain leaves it.
+                enum:
+                - Delete
+                - Retain
+                type: string
+              fabric:
+                description: Fabric is the ONES fabric both VPCs live on.
+                minLength: 1
+                type: string
+              peerVpc:
+                description: PeerVPC is the second VPC, for example Fab101-Storage.
+                minLength: 1
+                type: string
+              peeringName:
+                description: PeeringName is the peering's name in ONES. Defaults to
+                  metadata.name.
+                type: string
+              vpc:
+                description: VPC is the first VPC, for example tenant1-Fab101-north-south.
+                minLength: 1
+                type: string
+            required:
+            - fabric
+            - peerVpc
+            - vpc
+            type: object
+            x-kubernetes-validations:
+            - message: VPCPeering spec is immutable; delete and recreate it to change
+                it
+              rule: self == oldSelf
+            - message: vpc and peerVpc must be different VPCs
+              rule: self.vpc != self.peerVpc
+          status:
+            description: VPCPeeringStatus defines the observed state of VPCPeering.
+            properties:
+              conditions:
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
+              createdAt:
+                description: CreatedAt is when ONES recorded the peering, as ONES
+                  reports it.
+                type: string
+              observedGeneration:
+                format: int64
+                type: integer
+              origin:
+                description: Origin is how ONES says the peering was created.
+                type: string
+            type: object
+        required:
+        - spec
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: kustomize
+    app.kubernetes.io/name: aviz-operator
+  name: aviz-operator-controller-manager
+  namespace: aviz-operator-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: kustomize
+    app.kubernetes.io/name: aviz-operator
+  name: aviz-operator-leader-election-role
+  namespace: aviz-operator-system
+rules:
+- apiGroups:
+  - ""
+  resources:
+  - configmaps
+  verbs:
+  - get
+  - list
+  - watch
+  - create
+  - update
+  - patch
+  - delete
+- apiGroups:
+  - coordination.k8s.io
+  resources:
+  - leases
+  verbs:
+  - get
+  - list
+  - watch
+  - create
+  - update
+  - patch
+  - delete
+- apiGroups:
+  - ""
+  resources:
+  - events
+  verbs:
+  - create
+  - patch
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: kustomize
+    app.kubernetes.io/name: aviz-operator
+  name: aviz-operator-gpuallocation-admin-role
+rules:
+- apiGroups:
+  - ones.aviznetworks.com
+  resources:
+  - gpuallocations
+  verbs:
+  - '*'
+- apiGroups:
+  - ones.aviznetworks.com
+  resources:
+  - gpuallocations/status
+  verbs:
+  - get
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: kustomize
+    app.kubernetes.io/name: aviz-operator
+  name: aviz-operator-gpuallocation-editor-role
+rules:
+- apiGroups:
+  - ones.aviznetworks.com
+  resources:
+  - gpuallocations
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
+  - ones.aviznetworks.com
+  resources:
+  - gpuallocations/status
+  verbs:
+  - get
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: kustomize
+    app.kubernetes.io/name: aviz-operator
+  name: aviz-operator-gpuallocation-viewer-role
+rules:
+- apiGroups:
+  - ones.aviznetworks.com
+  resources:
+  - gpuallocations
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - ones.aviznetworks.com
+  resources:
+  - gpuallocations/status
+  verbs:
+  - get
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: aviz-operator-manager-role
+rules:
+- apiGroups:
+  - ones.aviznetworks.com
+  resources:
+  - gpuallocations
+  - tenants
+  - vpcpeerings
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
+  - ones.aviznetworks.com
+  resources:
+  - gpuallocations/finalizers
+  - tenants/finalizers
+  - vpcpeerings/finalizers
+  verbs:
+  - update
+- apiGroups:
+  - ones.aviznetworks.com
+  resources:
+  - gpuallocations/status
+  - tenants/status
+  - vpcpeerings/status
+  verbs:
+  - get
+  - patch
+  - update
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: aviz-operator-metrics-auth-role
+rules:
+- apiGroups:
+  - authentication.k8s.io
+  resources:
+  - tokenreviews
+  verbs:
+  - create
+- apiGroups:
+  - authorization.k8s.io
+  resources:
+  - subjectaccessreviews
+  verbs:
+  - create
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: aviz-operator-metrics-reader
+rules:
+- nonResourceURLs:
+  - /metrics
+  verbs:
+  - get
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: kustomize
+    app.kubernetes.io/name: aviz-operator
+  name: aviz-operator-tenant-admin-role
+rules:
+- apiGroups:
+  - ones.aviznetworks.com
+  resources:
+  - tenants
+  verbs:
+  - '*'
+- apiGroups:
+  - ones.aviznetworks.com
+  resources:
+  - tenants/status
+  verbs:
+  - get
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: kustomize
+    app.kubernetes.io/name: aviz-operator
+  name: aviz-operator-tenant-editor-role
+rules:
+- apiGroups:
+  - ones.aviznetworks.com
+  resources:
+  - tenants
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
+  - ones.aviznetworks.com
+  resources:
+  - tenants/status
+  verbs:
+  - get
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: kustomize
+    app.kubernetes.io/name: aviz-operator
+  name: aviz-operator-tenant-viewer-role
+rules:
+- apiGroups:
+  - ones.aviznetworks.com
+  resources:
+  - tenants
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - ones.aviznetworks.com
+  resources:
+  - tenants/status
+  verbs:
+  - get
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: kustomize
+    app.kubernetes.io/name: aviz-operator
+  name: aviz-operator-vpcpeering-admin-role
+rules:
+- apiGroups:
+  - ones.aviznetworks.com
+  resources:
+  - vpcpeerings
+  verbs:
+  - '*'
+- apiGroups:
+  - ones.aviznetworks.com
+  resources:
+  - vpcpeerings/status
+  verbs:
+  - get
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: kustomize
+    app.kubernetes.io/name: aviz-operator
+  name: aviz-operator-vpcpeering-editor-role
+rules:
+- apiGroups:
+  - ones.aviznetworks.com
+  resources:
+  - vpcpeerings
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
+  - ones.aviznetworks.com
+  resources:
+  - vpcpeerings/status
+  verbs:
+  - get
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: kustomize
+    app.kubernetes.io/name: aviz-operator
+  name: aviz-operator-vpcpeering-viewer-role
+rules:
+- apiGroups:
+  - ones.aviznetworks.com
+  resources:
+  - vpcpeerings
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - ones.aviznetworks.com
+  resources:
+  - vpcpeerings/status
+  verbs:
+  - get
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: kustomize
+    app.kubernetes.io/name: aviz-operator
+  name: aviz-operator-leader-election-rolebinding
+  namespace: aviz-operator-system
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: aviz-operator-leader-election-role
+subjects:
+- kind: ServiceAccount
+  name: aviz-operator-controller-manager
+  namespace: aviz-operator-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: kustomize
+    app.kubernetes.io/name: aviz-operator
+  name: aviz-operator-manager-rolebinding
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: aviz-operator-manager-role
+subjects:
+- kind: ServiceAccount
+  name: aviz-operator-controller-manager
+  namespace: aviz-operator-system
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: aviz-operator-metrics-auth-rolebinding
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: aviz-operator-metrics-auth-role
+subjects:
+- kind: ServiceAccount
+  name: aviz-operator-controller-manager
+  namespace: aviz-operator-system
+---
+apiVersion: v1
+kind: Service
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: kustomize
+    app.kubernetes.io/name: aviz-operator
+    control-plane: controller-manager
+  name: aviz-operator-controller-manager-metrics-service
+  namespace: aviz-operator-system
+spec:
+  ports:
+  - name: https
+    port: 8443
+    protocol: TCP
+    targetPort: 8443
+  selector:
+    app.kubernetes.io/name: aviz-operator
+    control-plane: controller-manager
+---
+apiVersion: v1
+kind: Service
+metadata:
+  annotations:
+    service.beta.openshift.io/serving-cert-secret-name: webhook-server-cert
+  labels:
+    app.kubernetes.io/managed-by: kustomize
+    app.kubernetes.io/name: aviz-operator
+  name: aviz-operator-webhook-service
+  namespace: aviz-operator-system
+spec:
+  ports:
+  - port: 443
+    protocol: TCP
+    targetPort: 9443
+  selector:
+    app.kubernetes.io/name: aviz-operator
+    control-plane: controller-manager
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: kustomize
+    app.kubernetes.io/name: aviz-operator
+    control-plane: controller-manager
+  name: aviz-operator-controller-manager
+  namespace: aviz-operator-system
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: aviz-operator
+      control-plane: controller-manager
+  template:
+    metadata:
+      annotations:
+        kubectl.kubernetes.io/default-container: manager
+      labels:
+        app.kubernetes.io/name: aviz-operator
+        control-plane: controller-manager
+    spec:
+      containers:
+      - args:
+        - --metrics-bind-address=:8443
+        - --leader-elect
+        - --health-probe-bind-address=:8081
+        - --webhook-cert-path=/tmp/k8s-webhook-server/serving-certs
+        - --webhook-port=9443
+        command:
+        - /manager
+        envFrom:
+        - secretRef:
+            name: ones-credentials
+        image: controller:latest
+        livenessProbe:
+          httpGet:
+            path: /healthz
+            port: 8081
+          initialDelaySeconds: 15
+          periodSeconds: 20
+        name: manager
+        ports:
+        - containerPort: 8081
+          name: health
+          protocol: TCP
+        - containerPort: 9443
+          name: webhook-server
+          protocol: TCP
+        readinessProbe:
+          httpGet:
+            path: /readyz
+            port: 8081
+          initialDelaySeconds: 5
+          periodSeconds: 10
+        resources:
+          limits:
+            cpu: 500m
+            memory: 128Mi
+          requests:
+            cpu: 10m
+            memory: 64Mi
+        securityContext:
+          allowPrivilegeEscalation: false
+          capabilities:
+            drop:
+            - ALL
+          readOnlyRootFilesystem: true
+        volumeMounts:
+        - mountPath: /etc/ones-tls
+          name: ones-tls
+          readOnly: true
+        - mountPath: /tmp/k8s-webhook-server/serving-certs
+          name: webhook-certs
+          readOnly: true
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      serviceAccountName: aviz-operator-controller-manager
+      terminationGracePeriodSeconds: 10
+      volumes:
+      - name: ones-tls
+        secret:
+          optional: true
+          secretName: ones-tls
+      - name: webhook-certs
+        secret:
+          secretName: webhook-server-cert
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingWebhookConfiguration
+metadata:
+  annotations:
+    service.beta.openshift.io/inject-cabundle: "true"
+  name: aviz-operator-validating-webhook-configuration
+webhooks:
+- admissionReviewVersions:
+  - v1
+  clientConfig:
+    service:
+      name: aviz-operator-webhook-service
+      namespace: aviz-operator-system
+      path: /validate-ones-aviznetworks-com-v1alpha1-gpuallocation
+  failurePolicy: Fail
+  name: vgpuallocation-v1alpha1.kb.io
+  rules:
+  - apiGroups:
+    - ones.aviznetworks.com
+    apiVersions:
+    - v1alpha1
+    operations:
+    - CREATE
+    - UPDATE
+    resources:
+    - gpuallocations
+  sideEffects: None
+- admissionReviewVersions:
+  - v1
+  clientConfig:
+    service:
+      name: aviz-operator-webhook-service
+      namespace: aviz-operator-system
+      path: /validate-ones-aviznetworks-com-v1alpha1-tenant
+  failurePolicy: Fail
+  name: vtenant-v1alpha1.kb.io
+  rules:
+  - apiGroups:
+    - ones.aviznetworks.com
+    apiVersions:
+    - v1alpha1
+    operations:
+    - CREATE
+    resources:
+    - tenants
+  sideEffects: None
+- admissionReviewVersions:
+  - v1
+  clientConfig:
+    service:
+      name: aviz-operator-webhook-service
+      namespace: aviz-operator-system
+      path: /validate-ones-aviznetworks-com-v1alpha1-vpcpeering
+  failurePolicy: Fail
+  name: vvpcpeering-v1alpha1.kb.io
+  rules:
+  - apiGroups:
+    - ones.aviznetworks.com
+    apiVersions:
+    - v1alpha1
+    operations:
+    - CREATE
+    resources:
+    - vpcpeerings
+  sideEffects: None

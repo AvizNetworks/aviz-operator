@@ -29,6 +29,17 @@ import (
 	"github.com/aviznetworks/ones-gfx-sdk/ones-gfx-sdk-go/ones"
 )
 
+// newTestClient returns a Client for a test server with a self-signed
+// certificate.
+func newTestClient(t *testing.T, url string) *Client {
+	t.Helper()
+	c, err := New(Config{Host: url, Username: "u", Password: "p", Insecure: true, CallTimeout: 10 * time.Second})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	return c
+}
+
 // fakeOperationsServer answers login and an async VPC peering create with
 // operation op-1, which reports RUNNING twice and then finalStatus with HTTP
 // status finalCode.
@@ -82,7 +93,7 @@ func TestCreateVpcPeeringWaitsForOperation(t *testing.T) {
 			var polls atomic.Int32
 			srv := fakeOperationsServer(t, &polls, tc.finalStatus, tc.finalCode)
 			defer srv.Close()
-			c := New(Config{Host: srv.URL, Username: "u", Password: "p", Insecure: true, CallTimeout: 10 * time.Second})
+			c := newTestClient(t, srv.URL)
 			err := c.CreateVpcPeering(context.Background(), "fab1", "p1", "vpc-a", "vpc-b", "key-1")
 			if !tc.check(err) {
 				t.Fatalf("CreateVpcPeering error = %v", err)
@@ -135,7 +146,7 @@ func TestLogsInAgainAfterExpiredSession(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := New(Config{Host: srv.URL, Username: "u", Password: "p", Insecure: true, CallTimeout: 10 * time.Second})
+	c := newTestClient(t, srv.URL)
 	tenant, err := c.GetTenant(context.Background(), "fab1", "blue")
 	if err != nil {
 		t.Fatalf("GetTenant: %v", err)

@@ -1,0 +1,14 @@
+apiVersion: v2
+name: aviz-operator
+description: "Kubernetes operator for Aviz ONES Spectrum-X fabrics: tenants, GPU allocations and VPC peerings"
+type: application
+
+version: 0.1.0
+appVersion: "0.1.0"
+
+keywords:
+  - kubernetes
+  - operator
+
+annotations:
+  kubebuilder.io/generated-by: kubebuilder

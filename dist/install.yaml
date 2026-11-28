@@ -314,7 +314,8 @@ spec:
               maxGpusAllowed:
                 description: |-
                   MaxGpusAllowed is the tenant's GPU quota: a positive number, or -1 for
-                  no cap. Omit to take the ONES default.
+                  no cap. ONES Fabric Manager 4.5 refuses a tenant without one, so the
+                  admission webhook requires it on new Tenants.
                 type: integer
                 x-kubernetes-validations:
                 - message: maxGpusAllowed must be -1 (unlimited) or a positive number
@@ -534,6 +535,8 @@ spec:
             - message: VPCPeering spec is immutable; delete and recreate it to change
                 it
               rule: self == oldSelf
+            - message: vpc and peerVpc must be different VPCs
+              rule: self.vpc != self.peerVpc
           status:
             description: VPCPeeringStatus defines the observed state of VPCPeering.
             properties:
@@ -1009,6 +1012,23 @@ spec:
     app.kubernetes.io/name: aviz-operator
     control-plane: controller-manager
 ---
+apiVersion: v1
+kind: Service
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: kustomize
+    app.kubernetes.io/name: aviz-operator
+  name: aviz-operator-webhook-service
+  namespace: aviz-operator-system
+spec:
+  ports:
+  - port: 443
+    protocol: TCP
+    targetPort: 9443
+  selector:
+    app.kubernetes.io/name: aviz-operator
+    control-plane: controller-manager
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -1037,6 +1057,8 @@ spec:
         - --metrics-bind-address=:8443
         - --leader-elect
         - --health-probe-bind-address=:8081
+        - --webhook-cert-path=/tmp/k8s-webhook-server/serving-certs
+        - --webhook-port=9443
         command:
         - /manager
         envFrom:
@@ -1053,6 +1075,9 @@ spec:
         ports:
         - containerPort: 8081
           name: health
+          protocol: TCP
+        - containerPort: 9443
+          name: webhook-server
           protocol: TCP
         readinessProbe:
           httpGet:
@@ -1073,11 +1098,118 @@ spec:
             drop:
             - ALL
           readOnlyRootFilesystem: true
-        volumeMounts: []
+        volumeMounts:
+        - mountPath: /etc/ones-tls
+          name: ones-tls
+          readOnly: true
+        - mountPath: /tmp/k8s-webhook-server/serving-certs
+          name: webhook-certs
+          readOnly: true
       securityContext:
         runAsNonRoot: true
         seccompProfile:
           type: RuntimeDefault
       serviceAccountName: aviz-operator-controller-manager
       terminationGracePeriodSeconds: 10
-      volumes: []
+      volumes:
+      - name: ones-tls
+        secret:
+          optional: true
+          secretName: ones-tls
+      - name: webhook-certs
+        secret:
+          secretName: webhook-server-cert
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: kustomize
+    app.kubernetes.io/name: aviz-operator
+  name: aviz-operator-serving-cert
+  namespace: aviz-operator-system
+spec:
+  dnsNames:
+  - aviz-operator-webhook-service.aviz-operator-system.svc
+  - aviz-operator-webhook-service.aviz-operator-system.svc.cluster.local
+  issuerRef:
+    kind: Issuer
+    name: aviz-operator-selfsigned-issuer
+  secretName: webhook-server-cert
+---
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: kustomize
+    app.kubernetes.io/name: aviz-operator
+  name: aviz-operator-selfsigned-issuer
+  namespace: aviz-operator-system
+spec:
+  selfSigned: {}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingWebhookConfiguration
+metadata:
+  annotations:
+    cert-manager.io/inject-ca-from: aviz-operator-system/aviz-operator-serving-cert
+  name: aviz-operator-validating-webhook-configuration
+webhooks:
+- admissionReviewVersions:
+  - v1
+  clientConfig:
+    service:
+      name: aviz-operator-webhook-service
+      namespace: aviz-operator-system
+      path: /validate-ones-aviznetworks-com-v1alpha1-gpuallocation
+  failurePolicy: Fail
+  name: vgpuallocation-v1alpha1.kb.io
+  rules:
+  - apiGroups:
+    - ones.aviznetworks.com
+    apiVersions:
+    - v1alpha1
+    operations:
+    - CREATE
+    - UPDATE
+    resources:
+    - gpuallocations
+  sideEffects: None
+- admissionReviewVersions:
+  - v1
+  clientConfig:
+    service:
+      name: aviz-operator-webhook-service
+      namespace: aviz-operator-system
+      path: /validate-ones-aviznetworks-com-v1alpha1-tenant
+  failurePolicy: Fail
+  name: vtenant-v1alpha1.kb.io
+  rules:
+  - apiGroups:
+    - ones.aviznetworks.com
+    apiVersions:
+    - v1alpha1
+    operations:
+    - CREATE
+    resources:
+    - tenants
+  sideEffects: None
+- admissionReviewVersions:
+  - v1
+  clientConfig:
+    service:
+      name: aviz-operator-webhook-service
+      namespace: aviz-operator-system
+      path: /validate-ones-aviznetworks-com-v1alpha1-vpcpeering
+  failurePolicy: Fail
+  name: vvpcpeering-v1alpha1.kb.io
+  rules:
+  - apiGroups:
+    - ones.aviznetworks.com
+    apiVersions:
+    - v1alpha1
+    operations:
+    - CREATE
+    resources:
+    - vpcpeerings
+  sideEffects: None

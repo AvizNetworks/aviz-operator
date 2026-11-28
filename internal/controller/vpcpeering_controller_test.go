@@ -32,12 +32,14 @@ func detach(fabric, tenant, server string) ones.UpdateTenantServersRequest {
 	}
 }
 
+const peeringFabric = "fab3"
+
 var _ = Describe("VPCPeering controller", func() {
 	It("creates the peering in ONES, reports Ready, and deletes it", func() {
 		p := &onesv1alpha1.VPCPeering{
 			ObjectMeta: metav1.ObjectMeta{Name: "t1-storage", Namespace: testNamespace},
 			Spec: onesv1alpha1.VPCPeeringSpec{
-				Fabric: "fab3", VPC: "tenant1-fab3-north-south", PeerVPC: "fab3-Storage",
+				Fabric: peeringFabric, VPC: "tenant1-fab3-north-south", PeerVPC: "fab3-Storage",
 			},
 		}
 		Expect(k8sClient.Create(ctx, p)).To(Succeed())
@@ -50,12 +52,42 @@ var _ = Describe("VPCPeering controller", func() {
 		Expect(fakeAPI.HasPeering("fab3", "t1-storage")).To(BeFalse())
 	})
 
+	It("deletes a peering that ONES refused to create", func() {
+		// ONES answers 400, not 404, when asked to delete a peering with a VPC
+		// it does not know, so the operator must not ask.
+		p := &onesv1alpha1.VPCPeering{
+			ObjectMeta: metav1.ObjectMeta{Name: "typo", Namespace: testNamespace},
+			Spec:       onesv1alpha1.VPCPeeringSpec{Fabric: peeringFabric, VPC: "tenant1-fab3-north-south", PeerVPC: "no-such-vpc"},
+		}
+		Expect(k8sClient.Create(ctx, p)).To(Succeed())
+		Eventually(readyReason(p, func() []metav1.Condition { return p.Status.Conditions }), timeout, interval).Should(Equal(reasonInvalidSpec))
+		Expect(k8sClient.Delete(ctx, p)).To(Succeed())
+		Eventually(gone(p), timeout, interval).Should(BeTrue())
+		Expect(fakeAPI.HasPeering(peeringFabric, "typo")).To(BeFalse())
+	})
+
+	It("deletes an adopted peering with the VPC names ONES reports", func() {
+		// An adopted peering can join other VPCs than the spec names; the
+		// fake, like ONES, refuses a delete that names another pair.
+		Expect(fakeAPI.CreateVpcPeering(ctx, peeringFabric, "renamed", "t2-fab3-north-south", "fab3-Storage-VPC", "")).To(Succeed())
+		p := &onesv1alpha1.VPCPeering{
+			ObjectMeta: metav1.ObjectMeta{Name: "renamed", Namespace: testNamespace,
+				Annotations: map[string]string{adoptAnnotation: annotationTrue}},
+			Spec: onesv1alpha1.VPCPeeringSpec{Fabric: peeringFabric, VPC: "t2-fab3-north-south", PeerVPC: "fab3-Storage"},
+		}
+		Expect(k8sClient.Create(ctx, p)).To(Succeed())
+		Eventually(readyReason(p, func() []metav1.Condition { return p.Status.Conditions }), timeout, interval).Should(Equal(reasonInvalidSpec))
+		Expect(k8sClient.Delete(ctx, p)).To(Succeed())
+		Eventually(gone(p), timeout, interval).Should(BeTrue())
+		Expect(fakeAPI.HasPeering(peeringFabric, "renamed")).To(BeFalse())
+	})
+
 	It("flags a pre-existing peering that joins different VPCs, even when adopted", func() {
 		Expect(fakeAPI.CreateVpcPeering(ctx, "fab3", "other", "a", "b", "")).To(Succeed())
 		p := &onesv1alpha1.VPCPeering{
 			ObjectMeta: metav1.ObjectMeta{Name: "other", Namespace: testNamespace,
 				Annotations: map[string]string{adoptAnnotation: annotationTrue}},
-			Spec: onesv1alpha1.VPCPeeringSpec{Fabric: "fab3", VPC: "a", PeerVPC: "c",
+			Spec: onesv1alpha1.VPCPeeringSpec{Fabric: peeringFabric, VPC: "a", PeerVPC: "c",
 				DeletionPolicy: onesv1alpha1.DeletionPolicyRetain},
 		}
 		Expect(k8sClient.Create(ctx, p)).To(Succeed())

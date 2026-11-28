@@ -6,6 +6,10 @@ cliVersion: 4.16.0
 domain: aviznetworks.com
 layout:
 - go.kubebuilder.io/v4
+plugins:
+  helm.kubebuilder.io/v2-alpha:
+    manifests: dist/install.yaml
+    output: dist
 projectName: aviz-operator
 repo: github.com/aviznetworks/aviz-operator
 resources:
@@ -18,6 +22,9 @@ resources:
   kind: Tenant
   path: github.com/aviznetworks/aviz-operator/api/v1alpha1
   version: v1alpha1
+  webhooks:
+    validation: true
+    webhookVersion: v1
 - api:
     crdVersion: v1
     namespaced: true
@@ -27,6 +34,9 @@ resources:
   kind: GPUAllocation
   path: github.com/aviznetworks/aviz-operator/api/v1alpha1
   version: v1alpha1
+  webhooks:
+    validation: true
+    webhookVersion: v1
 - api:
     crdVersion: v1
     namespaced: true
@@ -36,4 +46,7 @@ resources:
   kind: VPCPeering
   path: github.com/aviznetworks/aviz-operator/api/v1alpha1
   version: v1alpha1
+  webhooks:
+    validation: true
+    webhookVersion: v1
 version: "3"
