@@ -18,6 +18,7 @@ package main
 
 import (
 	"crypto/tls"
+	"errors"
 	"flag"
 	"os"
 	"time"
@@ -187,15 +188,20 @@ func main() {
 	}
 
 	onesCfg, err := onesclient.ConfigFromEnv()
-	if err != nil {
+	var onesAPI onesclient.API
+	switch {
+	case errors.Is(err, onesclient.ErrNotConfigured):
+		// Start anyway, so that installing the operator succeeds before its
+		// Secret exists; every object then reports the missing settings.
+		setupLog.Info("ONES is not configured: create the Secret ones-credentials and restart the operator")
+		onesAPI = onesclient.Unconfigured()
+	case err != nil:
 		setupLog.Error(err, "Invalid ONES connection settings")
 		os.Exit(1)
-	}
-	var onesAPI onesclient.API
-	if onesCfg.Simulator {
+	case onesCfg.Simulator:
 		setupLog.Info("ONES_SIMULATOR is set: using an in-memory ONES; nothing reaches a real fabric")
 		onesAPI = onesfake.NewSimulator()
-	} else {
+	default:
 		setupLog.Info("Using ONES Fabric Manager", "host", onesCfg.Host, "insecure", onesCfg.Insecure,
 			"caFile", onesCfg.CAFile, "clientCertificate", onesCfg.ClientCertFile != "")
 		if onesAPI, err = onesclient.New(onesCfg); err != nil {

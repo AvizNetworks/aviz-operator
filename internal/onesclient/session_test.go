@@ -25,6 +25,7 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"math/big"
 	"net/http"
@@ -306,5 +307,24 @@ func TestErrorMessage(t *testing.T) {
 		if got := errorMessage([]byte(body)); got != want {
 			t.Errorf("errorMessage(%s) = %q, want %q", body, got, want)
 		}
+	}
+}
+
+// TestNotConfigured checks that no ONES settings at all lets the operator
+// start with an API that reports the missing settings, while incomplete
+// settings are still an error.
+func TestNotConfigured(t *testing.T) {
+	t.Setenv("ONES_HOST", "")
+	t.Setenv("ONES_USERNAME", "")
+	t.Setenv("ONES_PASSWORD", "")
+	if _, err := ConfigFromEnv(); !errors.Is(err, ErrNotConfigured) {
+		t.Fatalf("ConfigFromEnv error = %v, want ErrNotConfigured", err)
+	}
+	t.Setenv("ONES_HOST", "https://ones")
+	if _, err := ConfigFromEnv(); err == nil || errors.Is(err, ErrNotConfigured) {
+		t.Fatalf("ConfigFromEnv error = %v, want missing ONES_USERNAME and ONES_PASSWORD", err)
+	}
+	if err := Unconfigured().Ping(context.Background()); !errors.Is(err, ErrNotConfigured) {
+		t.Errorf("Ping error = %v, want ErrNotConfigured", err)
 	}
 }

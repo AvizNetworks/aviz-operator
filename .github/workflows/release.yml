@@ -58,7 +58,7 @@ jobs:
           fi
 
       - name: Build and push the image
-        run: make docker-build docker-push IMG="$IMAGE_REPO:$GITHUB_REF_NAME"
+        run: make docker-build docker-push IMG="$IMAGE_REPO:$GITHUB_REF_NAME" VERSION="${GITHUB_REF_NAME#v}"
 
       - name: Build the installers
         run: make build-installer IMG="$IMAGE_REPO:$GITHUB_REF_NAME"

@@ -74,6 +74,7 @@ spec:
         envFrom:
         - secretRef:
             name: ones-credentials
+            optional: true
         ports:
         - containerPort: 8081
           name: health

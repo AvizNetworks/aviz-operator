@@ -134,7 +134,7 @@ run: manifests generate fmt vet ## Run a controller from your host, without the 
 DOCKER_SSH ?= default
 .PHONY: docker-build
 docker-build: ## Build docker image with the manager.
-	DOCKER_BUILDKIT=1 $(CONTAINER_TOOL) build --ssh $(DOCKER_SSH) $(if $(BASE_IMAGE),--build-arg BASE_IMAGE=$(BASE_IMAGE)) -t ${IMG} .
+	DOCKER_BUILDKIT=1 $(CONTAINER_TOOL) build --ssh $(DOCKER_SSH) $(if $(BASE_IMAGE),--build-arg BASE_IMAGE=$(BASE_IMAGE)) --build-arg VERSION=$(VERSION) -t ${IMG} .
 
 .PHONY: docker-push
 docker-push: ## Push docker image with the manager.
