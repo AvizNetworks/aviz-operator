@@ -39,6 +39,9 @@ LABEL name="aviz-operator" \
       description="Manages ONES tenants, GPU allocations and VPC peerings from Kubernetes." \
       maintainer="Aviz Networks"
 WORKDIR /
+# ubi-micro has no CA bundle; Red Hat's, from ubi-minimal, lets the operator
+# verify a ONES certificate issued by a public or company CA.
+COPY --from=registry.access.redhat.com/ubi9/ubi-minimal:9.9 /etc/pki/tls/certs/ca-bundle.crt /etc/pki/tls/certs/ca-bundle.crt
 COPY LICENSE /licenses/LICENSE
 COPY --from=builder /workspace/manager .
 USER 65532:65532
