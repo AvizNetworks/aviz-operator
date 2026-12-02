@@ -19,6 +19,7 @@ package controller
 import (
 	"context"
 	"fmt"
+	"strings"
 
 	"github.com/aviznetworks/ones-gfx-sdk/ones-gfx-sdk-go/ones"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -66,12 +67,7 @@ func (r *VPCPeeringReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 				return r.onesError(ctx, p, base, fmt.Sprintf("get peering: %v", err))
 			}
 			if remote != nil || err != nil {
-				// Name the pair ONES holds when it reports one: an adopted
-				// peering can join other VPCs than the spec names.
-				vpc, peer := p.Spec.VPC, p.Spec.PeerVPC
-				if a, b, ok := remotePair(remote); ok {
-					vpc, peer = a, b
-				}
+				vpc, peer := deletePair(p, remote)
 				log.Info("deleting ONES VPC peering", "fabric", fabric, "peering", name)
 				if err := r.ONES.DeleteVpcPeering(ctx, fabric, name, vpc, peer); err != nil && !onesclient.IsNotFound(err) {
 					return r.onesError(ctx, p, base, fmt.Sprintf("delete peering: %v", err))
@@ -161,6 +157,21 @@ func remotePair(p *ones.VPCPeering) (string, string, bool) {
 		return p.Vpc, p.PeerVpc, true
 	}
 	return "", "", false
+}
+
+// deletePair returns the VPCs to name when deleting the peering: the pair ONES
+// holds when it differs from the spec (an adopted peering can join other VPCs
+// than the spec names), with the tenant's VPC first as ONES requires. ONES
+// reports a pair sorted, which can put the storage VPC first.
+func deletePair(p *onesv1alpha1.VPCPeering, remote *ones.VPCPeering) (string, string) {
+	vpc, peer := p.Spec.VPC, p.Spec.PeerVPC
+	if a, b, ok := remotePair(remote); ok && !samePair(a, b, vpc, peer) {
+		vpc, peer = a, b
+	}
+	if !strings.HasSuffix(vpc, "-north-south") && strings.HasSuffix(peer, "-north-south") {
+		return peer, vpc
+	}
+	return vpc, peer
 }
 
 func samePair(a, b, x, y string) bool {

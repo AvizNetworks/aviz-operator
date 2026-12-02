@@ -112,6 +112,16 @@ func (f *Fake) AttachOutOfBand(fabric, tenant, server string) {
 	f.servers[k] = append(f.servers[k], server)
 }
 
+// UnmapOutOfBand unmaps GPUs without the operator.
+func (f *Fake) UnmapOutOfBand(fabric, tenant, server string, gpus ...string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	k := key(fabric, tenant)
+	if f.gpus[k] != nil {
+		f.gpus[k][server] = slices.DeleteFunc(f.gpus[k][server], func(x string) bool { return slices.Contains(gpus, x) })
+	}
+}
+
 func (f *Fake) HasTenant(fabric, name string) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -233,6 +243,13 @@ func (f *Fake) ModifyGpuAllocations(_ context.Context, req ones.ModifyAllocation
 					}
 				}
 			} else {
+				// Like ONES, refuse to unmap GPUs the tenant does not hold.
+				for _, g := range dg.Gpus {
+					if !slices.Contains(f.gpus[k][host], g) {
+						return &ones.ConflictError{APIError: ones_gfx.APIError{StatusCode: 409,
+							Message: "One or more GPUs are not currently allocated to this tenant."}}
+					}
+				}
 				f.gpus[k][host] = slices.DeleteFunc(f.gpus[k][host], func(x string) bool { return slices.Contains(dg.Gpus, x) })
 			}
 		}
@@ -247,15 +264,18 @@ func (f *Fake) GetVpcPeering(_ context.Context, fabric, name string) (*ones.VPCP
 	if !ok {
 		return nil, nil
 	}
-	// Like ONES, a read by name reports the pair as Vpcs, not Vpc and PeerVpc.
+	// Like ONES, a read by name reports the pair as Vpcs, sorted, not as Vpc
+	// and PeerVpc.
 	c := *p
-	c.Vpcs, c.Vpc, c.PeerVpc = []string{p.Vpc, p.PeerVpc}, "", ""
+	c.Vpcs, c.Vpc, c.PeerVpc = slices.Sorted(slices.Values([]string{p.Vpc, p.PeerVpc})), "", ""
 	return &c, nil
 }
 
 // unknownVPC reports whether a VPC name is one the Fake treats as missing:
 // like ONES, it rejects such a name with 400 on create and on delete.
 func unknownVPC(vpc string) bool { return strings.HasPrefix(vpc, "no-such-") }
+
+func tenantVPC(vpc string) bool { return strings.HasSuffix(vpc, "-north-south") }
 
 func invalidVPC(vpc string) error {
 	return &ones.BadRequestError{APIError: ones_gfx.APIError{StatusCode: 400, Message: "invalid VPC name " + vpc}}
@@ -281,6 +301,11 @@ func (f *Fake) DeleteVpcPeering(_ context.Context, fabric, name, vpc, peer strin
 	defer f.mu.Unlock()
 	if unknownVPC(vpc) || unknownVPC(peer) {
 		return invalidVPC(peer)
+	}
+	// Like ONES, the first VPC must be the tenant's.
+	if !tenantVPC(vpc) && tenantVPC(peer) {
+		return &ones.BadRequestError{APIError: ones_gfx.APIError{StatusCode: 400,
+			Message: "VPC name must follow the format '<tenant-name>-<fabric-name>-north-south'."}}
 	}
 	k := key(fabric, name)
 	p, ok := f.peerings[k]
