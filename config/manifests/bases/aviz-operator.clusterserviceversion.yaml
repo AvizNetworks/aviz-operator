@@ -42,9 +42,15 @@ spec:
     Kubernetes objects, and the operator creates, updates and deletes them in
     ONES Fabric Manager.
 
-    Before installing, create the Secret `ones-credentials` in the operator's
-    namespace with ONES_HOST, ONES_USERNAME and ONES_PASSWORD (and
-    ONES_INSECURE=true for a self-signed ONES certificate).
+    Create the Secret `ones-credentials` in the operator's namespace with
+    ONES_HOST, ONES_USERNAME and ONES_PASSWORD. The operator installs without
+    it and reports the missing settings; restart it after creating the Secret.
+
+    If the ONES certificate is signed by a private or self-signed CA, put that
+    CA in the Secret `ones-tls` as `ca.crt` and set
+    ONES_CA_FILE=/etc/ones-tls/ca.crt in `ones-credentials`, so the certificate
+    is still verified. ONES_INSECURE=true turns verification off; use it only
+    for testing.
   displayName: Aviz ONES Operator
   icon:
   - base64data: PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCI+PHJlY3Qgd2lkdGg9IjY0IiBoZWlnaHQ9IjY0IiByeD0iMTIiIGZpbGw9IiMxZDRmOTEiLz48ZyBzdHJva2U9IiNmZmYiIHN0cm9rZS13aWR0aD0iMyIgZmlsbD0ibm9uZSI+PGNpcmNsZSBjeD0iMjAiIGN5PSIyMCIgcj0iNiIvPjxjaXJjbGUgY3g9IjQ0IiBjeT0iMjAiIHI9IjYiLz48Y2lyY2xlIGN4PSIzMiIgY3k9IjQ0IiByPSI2Ii8+PHBhdGggZD0iTTI1IDIzbDUgMTZNMzkgMjNsLTUgMTZNMjYgMjBoMTIiLz48L2c+PC9zdmc+
