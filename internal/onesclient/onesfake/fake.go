@@ -230,7 +230,11 @@ func (f *Fake) ModifyGpuAllocations(_ context.Context, req ones.ModifyAllocation
 	if f.gpus[k] == nil {
 		f.gpus[k] = map[string][]string{}
 	}
-	for _, hosts := range req.Suid {
+	for su, hosts := range req.Suid {
+		if su == "" {
+			// Like the SDK, which checks this before calling ONES.
+			return &ones.ValidationError{Field: "suid[]", Message: "server index must be a whole number"}
+		}
 		for host, dg := range hosts {
 			if !slices.Contains(f.servers[k], host) {
 				return &ones.BadRequestError{APIError: ones_gfx.APIError{StatusCode: 400, Message: "server not attached"}}

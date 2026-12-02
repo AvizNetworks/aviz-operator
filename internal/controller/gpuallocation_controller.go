@@ -271,6 +271,11 @@ func unmapFailed(err error) bool {
 }
 
 func (r *GPUAllocationReconciler) modifyGPUs(ctx context.Context, fabric, tenant, suIndex, server string, gpus []string, action ones.GpuAction) error {
+	// A status saved without the scale unit index means the default, "0":
+	// ONES refuses an empty one.
+	if suIndex == "" {
+		suIndex = "0"
+	}
 	return r.ONES.ModifyGpuAllocations(ctx, ones.ModifyAllocationsRequest{
 		FabricName: fabric,
 		TenantName: tenant,
