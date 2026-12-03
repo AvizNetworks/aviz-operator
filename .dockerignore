@@ -18,3 +18,6 @@
 
 # Re-include the OLM bundle for bundle.Dockerfile (make bundle-build)
 !bundle
+
+# Re-include the license, copied to /licenses in the image
+!LICENSE

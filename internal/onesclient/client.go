@@ -106,6 +106,9 @@ func ConfigFromEnv() (Config, error) {
 		}
 		c.CallTimeout = d
 	}
+	if c.Host == "" && c.Username == "" && c.Password == "" {
+		return c, ErrNotConfigured
+	}
 	var missing []string
 	if c.Host == "" {
 		missing = append(missing, "ONES_HOST")
@@ -396,3 +399,39 @@ func IsPermanent(err error) bool {
 	var b *ones.BadRequestError
 	return errors.As(err, &v) || errors.As(err, &b)
 }
+
+// ErrNotConfigured is returned when none of ONES_HOST, ONES_USERNAME and
+// ONES_PASSWORD is set, for example before the ones-credentials Secret exists.
+var ErrNotConfigured = errors.New("ONES is not configured: create the Secret ones-credentials " +
+	"with ONES_HOST, ONES_USERNAME and ONES_PASSWORD, then restart the operator")
+
+// Unconfigured returns an API whose every call fails with ErrNotConfigured, so
+// that the operator starts and reports the missing settings on each object
+// instead of exiting.
+func Unconfigured() API { return unconfigured{} }
+
+type unconfigured struct{}
+
+func (unconfigured) GetTenant(context.Context, string, string) (*ones.Tenant, error) {
+	return nil, ErrNotConfigured
+}
+func (unconfigured) CreateTenant(context.Context, ones.CreateTenantRequest, string) error {
+	return ErrNotConfigured
+}
+func (unconfigured) DeleteTenant(context.Context, string, string) error { return ErrNotConfigured }
+func (unconfigured) UpdateTenantServers(context.Context, ones.UpdateTenantServersRequest) error {
+	return ErrNotConfigured
+}
+func (unconfigured) ModifyGpuAllocations(context.Context, ones.ModifyAllocationsRequest) error {
+	return ErrNotConfigured
+}
+func (unconfigured) GetVpcPeering(context.Context, string, string) (*ones.VPCPeering, error) {
+	return nil, ErrNotConfigured
+}
+func (unconfigured) CreateVpcPeering(context.Context, string, string, string, string, string) error {
+	return ErrNotConfigured
+}
+func (unconfigured) DeleteVpcPeering(context.Context, string, string, string, string) error {
+	return ErrNotConfigured
+}
+func (unconfigured) Ping(context.Context) error { return ErrNotConfigured }

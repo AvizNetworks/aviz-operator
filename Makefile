@@ -129,12 +129,9 @@ run: manifests generate fmt vet ## Run a controller from your host, without the 
 # More info: https://docs.docker.com/develop/develop-images/build_enhancements/
 # Override BASE_IMAGE to build from another registry, e.g.
 # make docker-build IMG=<img> BASE_IMAGE=docker.io/library/golang:1.26
-# The build fetches the private ONES SDK over SSH: DOCKER_SSH is the agent (default)
-# or a key with access to it, e.g. DOCKER_SSH=default=$HOME/.ssh/id_ed25519
-DOCKER_SSH ?= default
 .PHONY: docker-build
 docker-build: ## Build docker image with the manager.
-	DOCKER_BUILDKIT=1 $(CONTAINER_TOOL) build --ssh $(DOCKER_SSH) $(if $(BASE_IMAGE),--build-arg BASE_IMAGE=$(BASE_IMAGE)) -t ${IMG} .
+	DOCKER_BUILDKIT=1 $(CONTAINER_TOOL) build $(if $(BASE_IMAGE),--build-arg BASE_IMAGE=$(BASE_IMAGE)) --build-arg VERSION=$(VERSION) -t ${IMG} .
 
 .PHONY: docker-push
 docker-push: ## Push docker image with the manager.
@@ -289,12 +286,21 @@ VERSION ?= 0.0.1
 BUNDLE_IMG ?= ghcr.io/aviznetworks/aviz-operator-bundle:v$(VERSION)
 OPERATOR_SDK ?= $(LOCALBIN)/operator-sdk
 OPERATOR_SDK_VERSION ?= v1.42.3
+# USE_IMAGE_DIGESTS=true pins images by digest and lists them in relatedImages,
+# as Red Hat certification and disconnected installs need.
+USE_IMAGE_DIGESTS ?= false
+# OPENSHIFT_VERSIONS is the OpenShift range the bundle declares; "v4.16" means
+# 4.16 and later.
+OPENSHIFT_VERSIONS ?= v4.16
 
 .PHONY: bundle
 bundle: manifests kustomize operator-sdk ## Generate the OLM bundle in bundle/ for IMG and VERSION, and validate it.
 	"$(OPERATOR_SDK)" generate kustomize manifests -q --interactive=false
 	cd config/manager && "$(KUSTOMIZE)" edit set image controller=$(IMG)
-	"$(KUSTOMIZE)" build config/manifests | "$(OPERATOR_SDK)" generate bundle -q --overwrite --version $(VERSION)
+	"$(KUSTOMIZE)" build config/manifests | "$(OPERATOR_SDK)" generate bundle -q --overwrite --version $(VERSION) \
+		$(if $(filter true,$(USE_IMAGE_DIGESTS)),--use-image-digests)
+	printf '  com.redhat.openshift.versions: "%s"\n' "$(OPENSHIFT_VERSIONS)" >> bundle/metadata/annotations.yaml
+	printf 'LABEL com.redhat.openshift.versions="%s"\n' "$(OPENSHIFT_VERSIONS)" >> bundle.Dockerfile
 	"$(OPERATOR_SDK)" bundle validate ./bundle --select-optional suite=operatorframework
 
 .PHONY: bundle-build

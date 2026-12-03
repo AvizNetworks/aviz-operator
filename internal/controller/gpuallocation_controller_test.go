@@ -134,6 +134,53 @@ var _ = Describe("GPUAllocation controller", func() {
 		Eventually(gone(t), timeout, interval).Should(BeTrue())
 	})
 
+	It("finishes deleting when ONES has already unmapped the GPUs", func() {
+		t := readyTenant("gpu-t5")
+		a := &onesv1alpha1.GPUAllocation{
+			ObjectMeta: metav1.ObjectMeta{Name: "alloc5", Namespace: testNamespace},
+			Spec: onesv1alpha1.GPUAllocationSpec{
+				TenantRef: "gpu-t5",
+				Scope:     onesv1alpha1.AllocationScopeParticularGPU,
+				Servers:   []onesv1alpha1.GPUServer{{Name: "h11", GPUs: []string{"G0", "G1"}}},
+			},
+		}
+		Expect(k8sClient.Create(ctx, a)).To(Succeed())
+		Eventually(readyReason(a, func() []metav1.Condition { return a.Status.Conditions }), timeout, interval).Should(Equal(reasonReady))
+
+		// An earlier unmap succeeded in ONES but its status update was lost.
+		fakeAPI.UnmapOutOfBand("fab2", "gpu-t5", "h11", "G0", "G1")
+		Expect(k8sClient.Delete(ctx, a)).To(Succeed())
+		Eventually(gone(a), timeout, interval).Should(BeTrue())
+		Expect(fakeAPI.Servers("fab2", "gpu-t5")).To(BeEmpty())
+
+		Expect(k8sClient.Delete(ctx, t)).To(Succeed())
+		Eventually(gone(t), timeout, interval).Should(BeTrue())
+	})
+
+	It("finishes deleting when the status lost the scale unit index", func() {
+		t := readyTenant("gpu-t6")
+		a := &onesv1alpha1.GPUAllocation{
+			ObjectMeta: metav1.ObjectMeta{Name: "alloc6", Namespace: testNamespace},
+			Spec: onesv1alpha1.GPUAllocationSpec{
+				TenantRef: "gpu-t6",
+				Scope:     onesv1alpha1.AllocationScopeParticularGPU,
+				Servers:   []onesv1alpha1.GPUServer{{Name: "h12", GPUs: []string{"G0"}}},
+			},
+		}
+		Expect(k8sClient.Create(ctx, a)).To(Succeed())
+		Eventually(readyReason(a, func() []metav1.Condition { return a.Status.Conditions }), timeout, interval).Should(Equal(reasonReady))
+
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(a), a)).To(Succeed())
+		a.Status.AppliedServers[0].ScaleUnitIndex = ""
+		Expect(k8sClient.Status().Update(ctx, a)).To(Succeed())
+		Expect(k8sClient.Delete(ctx, a)).To(Succeed())
+		Eventually(gone(a), timeout, interval).Should(BeTrue())
+		Expect(fakeAPI.Servers("fab2", "gpu-t6")).To(BeEmpty())
+
+		Expect(k8sClient.Delete(ctx, t)).To(Succeed())
+		Eventually(gone(t), timeout, interval).Should(BeTrue())
+	})
+
 	It("waits for a missing Tenant", func() {
 		a := &onesv1alpha1.GPUAllocation{
 			ObjectMeta: metav1.ObjectMeta{Name: "alloc3", Namespace: testNamespace},

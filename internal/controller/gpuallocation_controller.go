@@ -152,7 +152,7 @@ func (r *GPUAllocationReconciler) apply(ctx context.Context, alloc *onesv1alpha1
 				continue
 			}
 			log.Info("unmapping GPUs", "server", a.Name, "gpus", drop)
-			if err := r.modifyGPUs(ctx, fabric, tname, a.ScaleUnitIndex, a.Name, drop, ones.GpuActionDelete); err != nil && !onesclient.IsNotFound(err) {
+			if err := r.modifyGPUs(ctx, fabric, tname, a.ScaleUnitIndex, a.Name, drop, ones.GpuActionDelete); unmapFailed(err) {
 				return fmt.Errorf("unmap GPUs %v on %s: %w", drop, a.Name, err)
 			}
 			a.GPUs = without(a.GPUs, drop)
@@ -263,7 +263,19 @@ func (r *GPUAllocationReconciler) reconcileDelete(ctx context.Context, alloc *on
 	return ctrl.Result{}, r.Update(ctx, alloc)
 }
 
+// unmapFailed reports whether unmapping GPUs failed. ONES answers 409 for GPUs
+// no longer mapped to the tenant, as on a retry after an unmap whose status
+// update failed: they are already unmapped.
+func unmapFailed(err error) bool {
+	return err != nil && !onesclient.IsNotFound(err) && !onesclient.IsConflict(err)
+}
+
 func (r *GPUAllocationReconciler) modifyGPUs(ctx context.Context, fabric, tenant, suIndex, server string, gpus []string, action ones.GpuAction) error {
+	// A status saved without the scale unit index means the default, "0":
+	// ONES refuses an empty one.
+	if suIndex == "" {
+		suIndex = "0"
+	}
 	return r.ONES.ModifyGpuAllocations(ctx, ones.ModifyAllocationsRequest{
 		FabricName: fabric,
 		TenantName: tenant,

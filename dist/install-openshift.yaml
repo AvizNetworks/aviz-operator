@@ -1066,6 +1066,7 @@ spec:
         envFrom:
         - secretRef:
             name: ones-credentials
+            optional: true
         image: controller:latest
         livenessProbe:
           httpGet:
