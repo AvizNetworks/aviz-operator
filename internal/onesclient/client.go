@@ -195,15 +195,13 @@ func New(cfg Config) (*Client, error) {
 // call logs in again and retries once. ONES rejected the first attempt, so the
 // retry cannot repeat a change.
 func (o *Client) call(fn func(*ones.Client) error) error {
-	tok := o.session.current()
 	err := fn(o.c)
 	if !isAuth(err) {
 		return err
 	}
-	if tok == "" { // fn logged in first, so it used the token it got
-		tok = o.session.current()
-	}
-	if err := o.session.relogin(tok); err != nil {
+	// The token the rejected request carried is the current one, read after
+	// fn: fn may have logged in or refreshed the token before sending it.
+	if err := o.session.relogin(o.session.current()); err != nil {
 		return err
 	}
 	return fn(o.c)
