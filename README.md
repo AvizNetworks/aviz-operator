@@ -88,8 +88,9 @@ The other two controllers follow the same pattern:
 - **VPCPeering** creates the peering if it's missing, as an async ONES
   operation that it polls, and checks that the two VPCs match the spec. A
   peering has no `config_status`, so it's Ready as soon as ONES reports it.
-  On deletion it removes the peering only if ONES has it, naming the VPCs ONES
-  reports for it.
+  On deletion it removes the peering only if ONES has it and it joins the
+  spec's VPCs (the storage VPC may be spelled `<fabric>-Storage` or
+  `<fabric>-Storage-VPC`); a peering that joins other VPCs is left alone.
 - **Deleting a Tenant** waits until its GPUAllocations are gone, deletes the
   tenant in ONES, and then removes the finalizer.
 

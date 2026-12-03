@@ -96,4 +96,18 @@ var _ = Describe("VPCPeering controller", func() {
 		Eventually(gone(p), timeout, interval).Should(BeTrue())
 		Expect(fakeAPI.HasPeering("fab3", "other")).To(BeTrue())
 	})
+
+	It("leaves alone a peering that joins different VPCs when deleting, even with deletionPolicy Delete", func() {
+		Expect(fakeAPI.CreateVpcPeering(ctx, peeringFabric, "foreign", "t5-fab3-north-south", "t6-fab3-north-south", "")).To(Succeed())
+		p := &onesv1alpha1.VPCPeering{
+			ObjectMeta: metav1.ObjectMeta{Name: "foreign", Namespace: testNamespace,
+				Annotations: map[string]string{adoptAnnotation: annotationTrue}},
+			Spec: onesv1alpha1.VPCPeeringSpec{Fabric: peeringFabric, VPC: "t5-fab3-north-south", PeerVPC: "t7-fab3-north-south"},
+		}
+		Expect(k8sClient.Create(ctx, p)).To(Succeed())
+		Eventually(readyReason(p, func() []metav1.Condition { return p.Status.Conditions }), timeout, interval).Should(Equal(reasonInvalidSpec))
+		Expect(k8sClient.Delete(ctx, p)).To(Succeed())
+		Eventually(gone(p), timeout, interval).Should(BeTrue())
+		Expect(fakeAPI.HasPeering(peeringFabric, "foreign")).To(BeTrue(), "the peering joins t6, not t7: it is not ours to delete")
+	})
 })
