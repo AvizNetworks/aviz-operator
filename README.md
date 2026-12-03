@@ -7,11 +7,11 @@ through the [ONES GFX Go SDK](https://github.com/AvizNetworks/ones-gfx-sdk).
 
 ![A platform admin applies CRs to Kubernetes with kubectl or Helm; Kubernetes sends requests to aviz-operator, which pushes configs to your network through ONES  and reports status back](docs/images/aviz-operator-overview.png)
 
-## Compatibility with ONES 
+## Compatibility with ONES
 
-| Operator version | ONES
-|---|---|---|
-| v0.1.0 | 4.4 | 
+| Operator version | ONES |
+|---|---|
+| v0.1.0 | 4.4 |
 
 
 ## Architecture
