@@ -11,7 +11,7 @@ through the [ONES GFX Go SDK](https://github.com/AvizNetworks/ones-gfx-sdk).
 
 | Operator version | ONES Fabric Manager | Notes |
 |---|---|---|
-| v0.1.x | 4.4 
+| v0.0.1 | 4.4 |
 
 
 ## Architecture
