@@ -1,5 +1,8 @@
 # aviz-operator
 
+[![GitHub release](https://img.shields.io/github/v/release/AvizNetworks/aviz-operator?sort=semver)](https://github.com/AvizNetworks/aviz-operator/releases)
+[![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
+
 A Kubernetes operator for **Aviz ONES AI** fabrics. You declare
 ONES tenants, GPU server allocations and VPC peerings as Kubernetes objects,
 and the operator creates, updates and deletes them in ONES
@@ -13,6 +16,78 @@ through the [ONES GFX Go SDK](https://github.com/AvizNetworks/ones-gfx-sdk).
 |---|---|
 | v0.1.0 | 4.4 |
 
+
+## Deploying the operator
+
+The operator runs in any Kubernetes cluster that can reach ONES, and needs
+Kubernetes 1.31 or later.
+
+- **Helm**: `helm install aviz-operator oci://ghcr.io/aviznetworks/charts/aviz-operator`,
+  after installing cert-manager and creating the ONES Secret. See
+  [Helm on vanilla Kubernetes](#helm-on-vanilla-kubernetes).
+- **Manifests**: `install.yaml` (cert-manager) or `install-openshift.yaml`
+  (OpenShift service CA) from each [release](https://github.com/AvizNetworks/aviz-operator/releases).
+  See [Install a release](#install-a-release).
+- **OpenShift OperatorHub**: as a Red Hat certified operator (certification in
+  progress).
+
+Samples for every resource are in [`config/samples/`](config/samples/).
+
+## What this version does
+
+Version 0.1.x manages three kinds of ONES objects from Kubernetes. Every
+resource reports a `Ready` condition with the state ONES reports.
+
+- **Tenants** (`Tenant`): creates and deletes ONES tenants on a fabric, with
+  description, GPU quota (`maxGpusAllowed`) and sharing. Its status mirrors
+  ONES: configuration status, VLAN, VNI, subnets, GPUs and servers. An
+  existing ONES tenant can be adopted instead of created, and
+  `deletionPolicy: Retain` keeps it in ONES when the Kubernetes object is
+  deleted.
+- **GPU allocation** (`GPUAllocation`): attaches whole servers to a tenant,
+  or, with `scope: ParticularGPU`, individual GPUs of a shared server, so that
+  several tenants share one server. Servers and GPUs can be added and removed
+  at any time. The operator only removes what it attached; servers attached in
+  the ONES UI or by another tool are left alone.
+- **VPC peering** (`VPCPeering`): peers a tenant VPC with the fabric's storage
+  VPC, so the tenant reaches storage; ONES configures the route leak on the
+  fabric. Deleting the object removes the peering.
+- **Admission checks**: requests ONES would refuse, such as invalid names, a
+  missing GPU quota or a server that two tenants would fight over, are rejected
+  when they are applied. See [Admission checks](#admission-checks).
+- **ONES connection**: logs in, renews its session, and logs in again when
+  ONES rejects it. It verifies the ONES certificate, against a CA you provide
+  if needed, and supports mutual TLS. The metric `aviz_operator_ones_up` shows
+  whether ONES is reachable. See [Connecting to ONES](#connecting-to-ones).
+- **Simulator**: `ONES_SIMULATOR=true` runs against an in-memory ONES, for demos
+  and trying manifests without a fabric.
+
+## What this version does not do
+
+- **Change a tenant or a peering in place.** ONES has no update call for them,
+  so their spec is immutable: delete and recreate the object.
+- **Connect servers to tenant networks.** It assigns servers and GPUs to a
+  tenant in ONES; it does not configure the servers' NICs or SR-IOV virtual
+  functions, so workloads on a server do not join the tenant network by
+  themselves.
+- **Peer two tenants in general.** Peering two tenant VPCs works only where
+  ONES can place both tenants on one device, for example two tenants sharing a
+  server; otherwise ONES refuses it. Peering with storage works for any tenant.
+- **Repair fabric configuration.** It reports what ONES reports and retries
+  failed requests, but does not inspect switches or DPUs, or re-apply
+  configuration that ONES has lost.
+- **Manage the fabric itself.** Fabrics, devices, users and ONES settings are
+  managed in ONES. Kubernetes Services of type `LoadBalancer`, BGP, and CNI
+  integration are not provided.
+- **Work with more than one ONES.** One installation manages one ONES, for
+  all namespaces of the cluster.
+- **Run on Arm nodes.** The image is built for `amd64` only.
+
+Known ONES behaviour to plan for: VPC peering needs a Fabric Manager that can
+read peerings back, the FM 4.5.0 build (as in the tested ONES 4.4 setup); with
+an older one the VPCPeering reports this in its `Ready` condition. ONES refuses to delete a tenant while any
+of the fabric's DPUs is unreachable; the operator keeps retrying, and the
+delete completes once the DPU is back.
 
 ## Architecture
 
@@ -407,13 +482,6 @@ Layout:
 - Creates send an idempotency key derived from the object UID. Before each
   attach, the operator records the server in status, so a call that times out
   after ONES completed it is still recognised as the operator's own work.
-
-## Features 
-
-- Managing ONES via CRDs
-- Tenant management
-- GPU Allocations
-- VPC peering to Storage 
 
 ## License
 
