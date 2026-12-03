@@ -5,6 +5,15 @@ ONES tenants, GPU server allocations and VPC peerings as Kubernetes objects,
 and the operator creates, updates and deletes them in ONES Fabric Manager
 through the [ONES GFX Go SDK](https://github.com/AvizNetworks/ones-gfx-sdk).
 
+![A platform admin applies CRs to Kubernetes with kubectl or Helm; Kubernetes sends requests to aviz-operator, which pushes configs to your network through ONES Fabric Manager and reports status back](docs/images/aviz-operator-overview.png)
+
+## Compatibility with ONES Fabric Manager
+
+| Operator version | ONES Fabric Manager | Notes |
+|---|---|---|
+| v0.0.1 | 4.4 |
+
+
 ## Architecture
 
 The operator never talks to switches directly. It calls ONES Fabric Manager,
@@ -275,6 +284,31 @@ kubectl apply -f install.yaml
 # or
 helm install aviz-operator aviz-operator-X.Y.Z.tgz -n aviz-operator-system
 ```
+
+### Helm on vanilla Kubernetes
+
+The chart gets the webhook certificate from cert-manager, so install
+cert-manager first. The operator reads ONES settings from the Secret
+`ones-credentials`, which the chart does not create; create it before the
+install, or restart the operator after creating it.
+
+```sh
+helm install cert-manager oci://quay.io/jetstack/charts/cert-manager \
+  -n cert-manager --create-namespace --set crds.enabled=true --wait
+kubectl create namespace aviz-operator-system
+kubectl -n aviz-operator-system create secret generic ones-credentials \
+  --from-literal=ONES_HOST=https://<ones-host> \
+  --from-literal=ONES_USERNAME=<user> \
+  --from-literal=ONES_PASSWORD=<password>
+helm install aviz-operator aviz-operator-X.Y.Z.tgz -n aviz-operator-system --wait
+kubectl get pods -n aviz-operator-system
+```
+
+From a checkout, `make helm-deploy IMG=<registry>/aviz-operator:<tag>`
+installs `dist/chart` with that image. Keep `certManager.enabled=true`
+while the webhooks are on: the chart has no other way to provide the webhook
+certificate, and without one the operator does not start.
+`--set webhook.enabled=false` runs without the admission checks.
 
 It also publishes the OLM bundle image `aviz-operator-bundle:vX.Y.Z`, for
 installing with Operator Lifecycle Manager (the OpenShift OperatorHub way);
