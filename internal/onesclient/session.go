@@ -35,6 +35,12 @@ import (
 // half its lifetime.
 const refreshBefore = 5 * time.Minute
 
+// sessionTimeout bounds a login or token refresh. Callers wait for one renewal
+// at a time, and the SDK and the retry after a 403 start it without a
+// deadline of their own, so a hung ONES login must not hold them for the whole
+// call timeout.
+var sessionTimeout = 30 * time.Second
+
 // session is the operator's ONES login. The SDK calls it before each request:
 // it logs in on first use, renews the token shortly before it expires, and
 // logs in again when ONES will not renew it.
@@ -109,6 +115,8 @@ func (s *session) renew(ctx context.Context, old string, login bool) error {
 		return ctx.Err()
 	}
 	defer func() { <-s.renewing }()
+	ctx, cancel := context.WithTimeout(ctx, sessionTimeout)
+	defer cancel()
 
 	s.mu.Lock()
 	tok, expires := s.token, s.expires

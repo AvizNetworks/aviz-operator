@@ -352,3 +352,24 @@ func TestNotConfigured(t *testing.T) {
 		t.Errorf("Ping error = %v, want ErrNotConfigured", err)
 	}
 }
+
+// TestHungLoginTimesOut checks that a login ONES never answers fails after
+// sessionTimeout rather than holding callers for the whole call timeout.
+func TestHungLoginTimesOut(t *testing.T) {
+	defer func(d time.Duration) { sessionTimeout = d }(sessionTimeout)
+	sessionTimeout = 200 * time.Millisecond
+	release := make(chan struct{})
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		<-release // answers only once the test is over
+	}))
+	defer srv.Close()
+	defer close(release)
+	c := newTestClient(t, srv.URL)
+	start := time.Now()
+	if err := c.session.relogin(""); err == nil {
+		t.Fatal("relogin succeeded against a server that never answers")
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Errorf("relogin took %v, want about %v", d, sessionTimeout)
+	}
+}
