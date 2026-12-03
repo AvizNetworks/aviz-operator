@@ -31,7 +31,7 @@ LABEL name="aviz-operator" \
       vendor="Aviz Networks" \
       version="${VERSION}" \
       release="1" \
-      summary="Aviz ONES Spectrum-X operator" \
+      summary="Aviz network operator" \
       description="Manages ONES tenants, GPU allocations and VPC peerings from Kubernetes." \
       maintainer="Aviz Networks"
 WORKDIR /
