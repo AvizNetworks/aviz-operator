@@ -1,14 +1,85 @@
 apiVersion: v2
 name: aviz-operator
-description: "Kubernetes operator for Aviz ONES Spectrum-X fabrics: tenants, GPU allocations and VPC peerings"
+description: "Kubernetes operator for Aviz ONES AI fabrics: tenants, GPU allocations and VPC peerings"
 type: application
 
 version: 0.1.0
 appVersion: "0.1.0"
 
+home: https://github.com/AvizNetworks/aviz-operator
+icon: https://raw.githubusercontent.com/AvizNetworks/aviz-operator/master/docs/images/aviz-operator-icon.svg
+sources:
+  - https://github.com/AvizNetworks/aviz-operator
+maintainers:
+  - name: Aviz Networks
+    url: https://aviznetworks.com
+
 keywords:
   - kubernetes
   - operator
+  - aviz
+  - ones
+  - gpu
+  - networking
 
 annotations:
   kubebuilder.io/generated-by: kubebuilder
+  # Artifact Hub (https://artifacthub.io). The release workflow sets the image tag.
+  artifacthub.io/category: networking
+  artifacthub.io/license: Apache-2.0
+  artifacthub.io/operator: "true"
+  artifacthub.io/operatorCapabilities: Basic Install
+  artifacthub.io/links: |
+    - name: Source
+      url: https://github.com/AvizNetworks/aviz-operator
+    - name: Aviz Networks
+      url: https://aviznetworks.com
+  artifacthub.io/images: |
+    - name: aviz-operator
+      image: ghcr.io/aviznetworks/aviz-operator:v0.1.0
+  artifacthub.io/crds: |
+    - kind: Tenant
+      version: v1alpha1
+      name: tenants.ones.aviznetworks.com
+      displayName: Tenant
+      description: A ONES tenant on a fabric, created and deleted in ONES
+    - kind: GPUAllocation
+      version: v1alpha1
+      name: gpuallocations.ones.aviznetworks.com
+      displayName: GPU allocation
+      description: GPU servers, or individual GPUs, attached to a tenant
+    - kind: VPCPeering
+      version: v1alpha1
+      name: vpcpeerings.ones.aviznetworks.com
+      displayName: VPC peering
+      description: A route leak between two VPCs, such as a tenant VPC and storage
+  artifacthub.io/crdsExamples: |
+    - apiVersion: ones.aviznetworks.com/v1alpha1
+      kind: Tenant
+      metadata:
+        name: tenant1
+      spec:
+        fabric: Fab101
+        description: Training cluster tenant
+        maxGpusAllowed: 64
+        shared: false
+        deletionPolicy: Delete
+    - apiVersion: ones.aviznetworks.com/v1alpha1
+      kind: GPUAllocation
+      metadata:
+        name: tenant1-servers
+      spec:
+        tenantRef: tenant1
+        scope: WholeServer
+        servers:
+        - name: hgx-su00-h00
+        - name: hgx-su00-h01
+    - apiVersion: ones.aviznetworks.com/v1alpha1
+      kind: VPCPeering
+      metadata:
+        name: tenant1-storage-route-leak
+      spec:
+        fabric: Fab101
+        vpc: tenant1-Fab101-north-south
+        peerVpc: Fab101-Storage-VPC
+        deletionPolicy: Delete

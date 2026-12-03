@@ -1,6 +1,7 @@
 name: Release
 
-# Pushing a tag vX.Y.Z publishes the operator image and its OLM bundle image,
+# Pushing a tag vX.Y.Z publishes the operator image, its OLM bundle image and
+# its Helm chart (to CHART_REPO, default oci://ghcr.io/aviznetworks/charts),
 # and a GitHub release with the installers (install.yaml,
 # install-openshift.yaml), the Helm chart and the bundle files.
 #
@@ -8,8 +9,9 @@ name: Release
 # - IMAGE_REPO: where the image is pushed, default
 #   ghcr.io/aviznetworks/aviz-operator. A registry other than ghcr.io also
 #   needs the REGISTRY_USERNAME and REGISTRY_PASSWORD secrets.
-# - PUBLISHED_IMAGE_REPO: where users pull the image from, if not IMAGE_REPO.
-#   The bundle, installers and chart name it. For Red Hat's hosted registry,
+# - PUBLISHED_IMAGE_REPO: where OpenShift users pull the image from through
+#   the OLM bundle, if not IMAGE_REPO; the installers and the Helm chart name
+#   IMAGE_REPO, for any Kubernetes cluster. For Red Hat's hosted registry,
 #   IMAGE_REPO is quay.io/redhat-isv-containers/<component id> and
 #   PUBLISHED_IMAGE_REPO is registry.connect.redhat.com/<company>/<image>.
 # - BUNDLE_REPO: where the bundle image is pushed, default IMAGE_REPO-bundle.
@@ -34,6 +36,7 @@ jobs:
       IMAGE_REPO: ${{ vars.IMAGE_REPO || 'ghcr.io/aviznetworks/aviz-operator' }}
       PUBLISHED_IMAGE_REPO: ${{ vars.PUBLISHED_IMAGE_REPO || vars.IMAGE_REPO || 'ghcr.io/aviznetworks/aviz-operator' }}
       BUNDLE_REPO: ${{ vars.BUNDLE_REPO || format('{0}-bundle', vars.IMAGE_REPO || 'ghcr.io/aviznetworks/aviz-operator') }}
+      CHART_REPO: ${{ vars.CHART_REPO || 'oci://ghcr.io/aviznetworks/charts' }}
       # One image manifest, without the build attestations GHCR refused.
       BUILDX_NO_DEFAULT_ATTESTATIONS: "1"
     steps:
@@ -66,13 +69,18 @@ jobs:
         run: make docker-build docker-push IMG="$IMAGE_REPO:$GITHUB_REF_NAME" VERSION="${GITHUB_REF_NAME#v}"
 
       - name: Build the installers
-        run: make build-installer IMG="$PUBLISHED_IMAGE_REPO:$GITHUB_REF_NAME"
+        run: make build-installer IMG="$IMAGE_REPO:$GITHUB_REF_NAME"
 
-      - name: Package the Helm chart
+      - name: Package and push the Helm chart
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           make install-helm
-          sed -i "s|^    repository: .*|    repository: $PUBLISHED_IMAGE_REPO|" dist/chart/values.yaml
+          sed -i "s|^    repository: .*|    repository: $IMAGE_REPO|" dist/chart/values.yaml
+          sed -i "s|^      image: .*|      image: $IMAGE_REPO:$GITHUB_REF_NAME|" dist/chart/Chart.yaml
           helm package dist/chart --version "${GITHUB_REF_NAME#v}" --app-version "$GITHUB_REF_NAME" -d dist
+          echo "$GITHUB_TOKEN" | helm registry login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          helm push "dist/aviz-operator-${GITHUB_REF_NAME#v}.tgz" "$CHART_REPO"
 
       - name: Build and push the OLM bundle
         run: |
