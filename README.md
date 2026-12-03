@@ -50,8 +50,9 @@ resource reports a `Ready` condition with the state ONES reports.
   at any time. The operator only removes what it attached; servers attached in
   the ONES UI or by another tool are left alone.
 - **VPC peering** (`VPCPeering`): peers a tenant VPC with the fabric's storage
-  VPC, so the tenant reaches storage; ONES configures the route leak on the
-  fabric. Deleting the object removes the peering.
+  VPC, so the tenant reaches storage, or with another tenant's VPC; ONES
+  configures the route leak on the fabric. Deleting the object removes the
+  peering.
 - **Admission checks**: requests ONES would refuse, such as invalid names, a
   missing GPU quota or a server that two tenants would fight over, are rejected
   when they are applied. See [Admission checks](#admission-checks).
@@ -70,9 +71,6 @@ resource reports a `Ready` condition with the state ONES reports.
   tenant in ONES; it does not configure the servers' NICs or SR-IOV virtual
   functions, so workloads on a server do not join the tenant network by
   themselves.
-- **Peer two tenants in general.** Peering two tenant VPCs works only where
-  ONES can place both tenants on one device, for example two tenants sharing a
-  server; otherwise ONES refuses it. Peering with storage works for any tenant.
 - **Repair fabric configuration.** It reports what ONES reports and retries
   failed requests, but does not inspect switches or DPUs, or re-apply
   configuration that ONES has lost.
@@ -83,11 +81,18 @@ resource reports a `Ready` condition with the state ONES reports.
   all namespaces of the cluster.
 - **Run on Arm nodes.** The image is built for `amd64` only.
 
-Known ONES behaviour to plan for: VPC peering needs a Fabric Manager that can
-read peerings back, the FM 4.5.0 build (as in the tested ONES 4.4 setup); with
-an older one the VPCPeering reports this in its `Ready` condition. ONES refuses to delete a tenant while any
-of the fabric's DPUs is unreachable; the operator keeps retrying, and the
-delete completes once the DPU is back.
+Known ONES behaviour to plan for:
+
+- VPC peering needs a Fabric Manager that can read peerings back, the FM 4.5.0
+  build (as in the tested ONES 4.4 setup); with an older one the VPCPeering
+  reports this in its `Ready` condition.
+- ONES peers two tenant VPCs only when it can place both tenants on one
+  device, for example two tenants sharing a server through per-GPU allocation.
+  Otherwise it refuses the peering, and the VPCPeering shows the ONES error and
+  keeps retrying. Peering a tenant with storage has no such limit.
+- ONES refuses to delete a tenant while any of the fabric's DPUs is
+  unreachable; the operator keeps retrying, and the delete completes once the
+  DPU is back.
 
 ## Architecture
 
