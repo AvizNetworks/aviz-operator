@@ -39,7 +39,7 @@ type VPCPeeringSpec struct {
 	// +kubebuilder:validation:MinLength=1
 	VPC string `json:"vpc"`
 
-	// PeerVPC is the second VPC, for example Fab101-Storage.
+	// PeerVPC is the second VPC, for example Fab101-Storage-VPC.
 	// +kubebuilder:validation:MinLength=1
 	PeerVPC string `json:"peerVpc"`
 

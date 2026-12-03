@@ -157,6 +157,32 @@ var _ = Describe("GPUAllocation controller", func() {
 		Eventually(gone(t), timeout, interval).Should(BeTrue())
 	})
 
+	It("unmaps the GPUs still mapped when ONES refuses a batch that names an unmapped one", func() {
+		t := readyTenant("gpu-t7")
+		a := &onesv1alpha1.GPUAllocation{
+			ObjectMeta: metav1.ObjectMeta{Name: "alloc7", Namespace: testNamespace},
+			Spec: onesv1alpha1.GPUAllocationSpec{
+				TenantRef: "gpu-t7",
+				Scope:     onesv1alpha1.AllocationScopeParticularGPU,
+				Servers:   []onesv1alpha1.GPUServer{{Name: "h12", GPUs: []string{"G0", "G1"}}},
+			},
+		}
+		Expect(k8sClient.Create(ctx, a)).To(Succeed())
+		Eventually(readyReason(a, func() []metav1.Condition { return a.Status.Conditions }), timeout, interval).Should(Equal(reasonReady))
+
+		// G0 was unmapped outside the operator; ONES now refuses any unmap naming it.
+		fakeAPI.UnmapOutOfBand("fab2", "gpu-t7", "h12", "G0")
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(a), a)).To(Succeed())
+		a.Spec.Servers[0].GPUs = []string{"G2"}
+		Expect(k8sClient.Update(ctx, a)).To(Succeed())
+		Eventually(func() []string { return fakeAPI.GPUs("fab2", "gpu-t7", "h12") }, timeout, interval).Should(Equal([]string{"G2"}))
+
+		Expect(k8sClient.Delete(ctx, a)).To(Succeed())
+		Eventually(gone(a), timeout, interval).Should(BeTrue())
+		Expect(k8sClient.Delete(ctx, t)).To(Succeed())
+		Eventually(gone(t), timeout, interval).Should(BeTrue())
+	})
+
 	It("finishes deleting when the status lost the scale unit index", func() {
 		t := readyTenant("gpu-t6")
 		a := &onesv1alpha1.GPUAllocation{
@@ -177,6 +203,37 @@ var _ = Describe("GPUAllocation controller", func() {
 		Eventually(gone(a), timeout, interval).Should(BeTrue())
 		Expect(fakeAPI.Servers("fab2", "gpu-t6")).To(BeEmpty())
 
+		Expect(k8sClient.Delete(ctx, t)).To(Succeed())
+		Eventually(gone(t), timeout, interval).Should(BeTrue())
+	})
+
+	It("leaves a server to the allocation that holds it and makes a conflicting one wait", func() {
+		t := readyTenant("gpu-t6")
+		alloc := func(name string, servers ...string) *onesv1alpha1.GPUAllocation {
+			a := &onesv1alpha1.GPUAllocation{
+				ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: testNamespace},
+				Spec:       onesv1alpha1.GPUAllocationSpec{TenantRef: "gpu-t6"},
+			}
+			for _, s := range servers {
+				a.Spec.Servers = append(a.Spec.Servers, onesv1alpha1.GPUServer{Name: s})
+			}
+			return a
+		}
+		first := alloc("alloc-c1", "h20")
+		Expect(k8sClient.Create(ctx, first)).To(Succeed())
+		Eventually(readyReason(first, func() []metav1.Condition { return first.Status.Conditions }), timeout, interval).Should(Equal(reasonReady))
+
+		// The webhook would reject this one; the controller must not act on it either.
+		second := alloc("alloc-c2", "h20", "h21")
+		Expect(k8sClient.Create(ctx, second)).To(Succeed())
+		Eventually(readyReason(second, func() []metav1.Condition { return second.Status.Conditions }), timeout, interval).Should(Equal(reasonServerConflict))
+		Expect(second.Status.Conditions[0].Message).To(ContainSubstring("already in GPUAllocation " + testNamespace + "/alloc-c1"))
+		Consistently(func() []string { return fakeAPI.Servers("fab2", "gpu-t6") }, "2s", interval).Should(Equal([]string{"h20"}))
+
+		Expect(k8sClient.Delete(ctx, second)).To(Succeed())
+		Eventually(gone(second), timeout, interval).Should(BeTrue())
+		Expect(k8sClient.Delete(ctx, first)).To(Succeed())
+		Eventually(gone(first), timeout, interval).Should(BeTrue())
 		Expect(k8sClient.Delete(ctx, t)).To(Succeed())
 		Eventually(gone(t), timeout, interval).Should(BeTrue())
 	})

@@ -19,10 +19,8 @@ package v1alpha1
 import (
 	"context"
 	"fmt"
-	"slices"
 
 	"k8s.io/apimachinery/pkg/api/equality"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
@@ -39,7 +37,11 @@ func SetupGPUAllocationWebhookWithManager(mgr ctrl.Manager) error {
 		Complete()
 }
 
-// +kubebuilder:webhook:path=/validate-ones-aviznetworks-com-v1alpha1-gpuallocation,mutating=false,failurePolicy=fail,sideEffects=None,groups=ones.aviznetworks.com,resources=gpuallocations,verbs=create;update,versions=v1alpha1,name=vgpuallocation-v1alpha1.kb.io,admissionReviewVersions=v1
+// Creates fail when the webhook cannot be reached; updates go through, so an
+// unreachable webhook never blocks removing a finalizer. The controller checks
+// for conflicts again before it attaches anything.
+// +kubebuilder:webhook:path=/validate-ones-aviznetworks-com-v1alpha1-gpuallocation,mutating=false,failurePolicy=fail,sideEffects=None,groups=ones.aviznetworks.com,resources=gpuallocations,verbs=create,versions=v1alpha1,name=vgpuallocation-v1alpha1.kb.io,admissionReviewVersions=v1
+// +kubebuilder:webhook:path=/validate-ones-aviznetworks-com-v1alpha1-gpuallocation,mutating=false,failurePolicy=ignore,sideEffects=None,groups=ones.aviznetworks.com,resources=gpuallocations,verbs=update,versions=v1alpha1,name=vgpuallocation-update-v1alpha1.kb.io,admissionReviewVersions=v1
 
 // GPUAllocationValidator rejects a server that another GPUAllocation on the
 // same fabric already lists, since the two would attach and detach it against
@@ -69,10 +71,30 @@ func (v *GPUAllocationValidator) ValidateDelete(context.Context, *onesv1alpha1.G
 }
 
 func (v *GPUAllocationValidator) validate(ctx context.Context, a *onesv1alpha1.GPUAllocation) (admission.Warnings, error) {
-	fabric, tenant, err := v.target(ctx, a)
-	if err != nil {
+	// One List rather than a Get per allocation, so that the check stays well
+	// inside the webhook timeout with many allocations.
+	var tenants onesv1alpha1.TenantList
+	if err := v.Client.List(ctx, &tenants); err != nil {
 		return nil, err
 	}
+	byKey := make(map[client.ObjectKey]*onesv1alpha1.Tenant, len(tenants.Items))
+	for i := range tenants.Items {
+		byKey[client.ObjectKeyFromObject(&tenants.Items[i])] = &tenants.Items[i]
+	}
+	// target returns the fabric and ONES tenant an allocation applies to: the
+	// ones recorded in its status once it has attached anything, otherwise its
+	// Tenant's. Both are empty when the Tenant does not exist.
+	target := func(o *onesv1alpha1.GPUAllocation) (string, string) {
+		if o.Status.Fabric != "" {
+			return o.Status.Fabric, o.Status.TenantName
+		}
+		if t, ok := byKey[client.ObjectKey{Namespace: o.Namespace, Name: o.Spec.TenantRef}]; ok {
+			return t.Spec.Fabric, t.ONESName()
+		}
+		return "", ""
+	}
+
+	fabric, tenant := target(a)
 	if fabric == "" {
 		return admission.Warnings{fmt.Sprintf(
 			"Tenant %q not found in namespace %q; servers are attached once it exists", a.Spec.TenantRef, a.Namespace)}, nil
@@ -86,10 +108,7 @@ func (v *GPUAllocationValidator) validate(ctx context.Context, a *onesv1alpha1.G
 		if sameObject(o, a) || !o.DeletionTimestamp.IsZero() {
 			continue
 		}
-		oFabric, oTenant, err := v.target(ctx, o)
-		if err != nil {
-			return nil, err
-		}
+		oFabric, oTenant := target(o)
 		if oFabric != fabric {
 			continue
 		}
@@ -98,50 +117,11 @@ func (v *GPUAllocationValidator) validate(ctx context.Context, a *onesv1alpha1.G
 				if s.Name != other.Name {
 					continue
 				}
-				if why := serverConflict(s, other, tenant == oTenant); why != "" {
+				if why := s.ConflictWith(other, tenant == oTenant); why != "" {
 					return nil, fmt.Errorf("server %q is already in GPUAllocation %s/%s %s", s.Name, o.Namespace, o.Name, why)
 				}
 			}
 		}
 	}
 	return nil, nil
-}
-
-// target returns the fabric and ONES tenant an allocation applies to: the
-// ones recorded in its status once it has attached anything, otherwise its
-// Tenant's. Both are empty when the Tenant does not exist.
-func (v *GPUAllocationValidator) target(ctx context.Context, a *onesv1alpha1.GPUAllocation) (string, string, error) {
-	if a.Status.Fabric != "" {
-		return a.Status.Fabric, a.Status.TenantName, nil
-	}
-	var t onesv1alpha1.Tenant
-	err := v.Client.Get(ctx, client.ObjectKey{Namespace: a.Namespace, Name: a.Spec.TenantRef}, &t)
-	if apierrors.IsNotFound(err) {
-		return "", "", nil
-	}
-	if err != nil {
-		return "", "", err
-	}
-	return t.Spec.Fabric, t.ONESName(), nil
-}
-
-// serverConflict says why two allocations cannot both list a server, or ""
-// when they can.
-func serverConflict(s, o onesv1alpha1.GPUServer, sameTenant bool) string {
-	switch {
-	case sameTenant:
-		return "for the same tenant"
-	case s.Shared == nil || !*s.Shared || o.Shared == nil || !*o.Shared:
-		return "for another tenant; set shared: true in both to share it"
-	}
-	var common []string
-	for _, g := range s.GPUs {
-		if slices.Contains(o.GPUs, g) {
-			common = append(common, g)
-		}
-	}
-	if len(common) > 0 {
-		return fmt.Sprintf("with GPUs %v for another tenant", common)
-	}
-	return ""
 }

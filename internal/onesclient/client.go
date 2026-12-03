@@ -195,24 +195,31 @@ func New(cfg Config) (*Client, error) {
 // call logs in again and retries once. ONES rejected the first attempt, so the
 // retry cannot repeat a change.
 func (o *Client) call(fn func(*ones.Client) error) error {
-	tok := o.session.current()
 	err := fn(o.c)
 	if !isAuth(err) {
 		return err
 	}
-	if tok == "" { // fn logged in first, so it used the token it got
-		tok = o.session.current()
-	}
-	if err := o.session.relogin(tok); err != nil {
+	// The token the rejected request carried is the current one, read after
+	// fn: fn may have logged in or refreshed the token before sending it.
+	if err := o.session.relogin(o.session.current()); err != nil {
 		return err
 	}
 	return fn(o.c)
 }
 
-// Ping renews the session, logging in if needed: it succeeds when the ONES
-// gateway answers and accepts the operator's credentials.
+// Ping succeeds when the ONES gateway answers and accepts the operator's
+// session. It logs in or renews the token only when that is due, or when ONES
+// rejects it, so that a valid token is not replaced every minute.
 func (o *Client) Ping(ctx context.Context) error {
-	return o.session.renew(ctx, o.session.current(), false)
+	tok := o.session.current()
+	if o.session.NeedsProactiveRefresh() {
+		return o.session.renew(ctx, tok, false)
+	}
+	accepted, err := o.session.accepted(ctx, tok)
+	if err != nil || accepted {
+		return err
+	}
+	return o.session.renew(ctx, tok, true)
 }
 
 // GetTenant returns nil, nil when the tenant does not exist.
@@ -390,6 +397,13 @@ func IsNotFound(err error) bool {
 func IsConflict(err error) bool {
 	var c *ones.ConflictError
 	return errors.As(err, &c)
+}
+
+// IsNotAllocated reports ONES's 409 for an unmap naming a GPU the tenant does
+// not hold ("One or more GPUs are not currently allocated to this tenant"),
+// as opposed to another conflict such as a busy fabric.
+func IsNotAllocated(err error) bool {
+	return IsConflict(err) && strings.Contains(err.Error(), "not currently allocated")
 }
 
 // IsPermanent reports whether retrying the same request cannot succeed:

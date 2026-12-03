@@ -103,6 +103,12 @@ func (r *GPUAllocationReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 		}
 	}
 
+	if msg, err := r.conflict(ctx, alloc, fabric, tname); err != nil {
+		return ctrl.Result{}, err
+	} else if msg != "" {
+		return r.wait(ctx, alloc, reasonServerConflict, msg)
+	}
+
 	remote, err := r.ONES.GetTenant(ctx, fabric, tname)
 	if err != nil {
 		return r.fail(ctx, alloc, reasonONESError, fmt.Sprintf("get tenant: %v", err))
@@ -152,12 +158,15 @@ func (r *GPUAllocationReconciler) apply(ctx context.Context, alloc *onesv1alpha1
 				continue
 			}
 			log.Info("unmapping GPUs", "server", a.Name, "gpus", drop)
-			if err := r.modifyGPUs(ctx, fabric, tname, a.ScaleUnitIndex, a.Name, drop, ones.GpuActionDelete); unmapFailed(err) {
-				return fmt.Errorf("unmap GPUs %v on %s: %w", drop, a.Name, err)
+			done, err := r.unmapGPUs(ctx, fabric, tname, a.ScaleUnitIndex, a.Name, drop)
+			a.GPUs = without(a.GPUs, done)
+			if len(done) > 0 {
+				if err := r.Status().Update(ctx, alloc); err != nil {
+					return err
+				}
 			}
-			a.GPUs = without(a.GPUs, drop)
-			if err := r.Status().Update(ctx, alloc); err != nil {
-				return err
+			if err != nil {
+				return fmt.Errorf("unmap GPUs %v on %s: %w", without(drop, done), a.Name, err)
 			}
 		}
 	}
@@ -263,11 +272,31 @@ func (r *GPUAllocationReconciler) reconcileDelete(ctx context.Context, alloc *on
 	return ctrl.Result{}, r.Update(ctx, alloc)
 }
 
-// unmapFailed reports whether unmapping GPUs failed. ONES answers 409 for GPUs
-// no longer mapped to the tenant, as on a retry after an unmap whose status
-// update failed: they are already unmapped.
-func unmapFailed(err error) bool {
-	return err != nil && !onesclient.IsNotFound(err) && !onesclient.IsConflict(err)
+// unmapGPUs unmaps gpus on server and returns those no longer mapped to the
+// tenant, with the error that stopped it. ONES refuses the whole request when
+// any GPU in it is not mapped (as on a retry after an unmap whose status update
+// failed), so on that answer it unmaps them one at a time; for a single GPU
+// that answer means it is already unmapped.
+func (r *GPUAllocationReconciler) unmapGPUs(ctx context.Context, fabric, tenant, suIndex, server string, gpus []string) ([]string, error) {
+	gone := func(err error) bool {
+		return err == nil || onesclient.IsNotFound(err) || (len(gpus) == 1 && onesclient.IsNotAllocated(err))
+	}
+	err := r.modifyGPUs(ctx, fabric, tenant, suIndex, server, gpus, ones.GpuActionDelete)
+	if gone(err) {
+		return gpus, nil
+	}
+	if !onesclient.IsNotAllocated(err) {
+		return nil, err
+	}
+	var done []string
+	for _, g := range gpus {
+		err := r.modifyGPUs(ctx, fabric, tenant, suIndex, server, []string{g}, ones.GpuActionDelete)
+		if err != nil && !onesclient.IsNotFound(err) && !onesclient.IsNotAllocated(err) {
+			return done, err
+		}
+		done = append(done, g)
+	}
+	return done, nil
 }
 
 func (r *GPUAllocationReconciler) modifyGPUs(ctx context.Context, fabric, tenant, suIndex, server string, gpus []string, action ones.GpuAction) error {
@@ -283,6 +312,60 @@ func (r *GPUAllocationReconciler) modifyGPUs(ctx context.Context, fabric, tenant
 		Action:     action,
 		Scope:      ones.ConfigScopeParticularGPU,
 	})
+}
+
+// conflict describes a server this allocation lists but may not take because
+// another GPUAllocation on the same fabric holds it, or "" when there is none.
+// The webhook rejects such a pair, but not when it was unreachable or when the
+// other allocation's Tenant did not exist yet. The allocation that attached
+// the server first keeps it, otherwise the older one; the other waits.
+func (r *GPUAllocationReconciler) conflict(ctx context.Context, alloc *onesv1alpha1.GPUAllocation, fabric, tname string) (string, error) {
+	var list onesv1alpha1.GPUAllocationList
+	if err := r.List(ctx, &list); err != nil {
+		return "", err
+	}
+	for i := range list.Items {
+		o := &list.Items[i]
+		if o.UID == alloc.UID || !o.DeletionTimestamp.IsZero() {
+			continue
+		}
+		oFabric, oTenant := o.Status.Fabric, o.Status.TenantName
+		if oFabric == "" {
+			var t onesv1alpha1.Tenant
+			if err := r.Get(ctx, client.ObjectKey{Namespace: o.Namespace, Name: o.Spec.TenantRef}, &t); err != nil {
+				if apierrors.IsNotFound(err) {
+					continue
+				}
+				return "", err
+			}
+			oFabric, oTenant = t.Spec.Fabric, t.ONESName()
+		}
+		if oFabric != fabric {
+			continue
+		}
+		for _, s := range alloc.Spec.Servers {
+			if appliedIndex(alloc, s.Name) >= 0 || (appliedIndex(o, s.Name) < 0 && !older(o, alloc)) {
+				continue
+			}
+			for _, other := range o.Spec.Servers {
+				if other.Name != s.Name {
+					continue
+				}
+				if why := s.ConflictWith(other, tname == oTenant); why != "" {
+					return fmt.Sprintf("server %q is already in GPUAllocation %s/%s %s", s.Name, o.Namespace, o.Name, why), nil
+				}
+			}
+		}
+	}
+	return "", nil
+}
+
+// older reports whether a was created before b, by name when at the same time.
+func older(a, b *onesv1alpha1.GPUAllocation) bool {
+	if !a.CreationTimestamp.Equal(&b.CreationTimestamp) {
+		return a.CreationTimestamp.Before(&b.CreationTimestamp)
+	}
+	return a.Namespace+"/"+a.Name < b.Namespace+"/"+b.Name
 }
 
 func (r *GPUAllocationReconciler) wait(ctx context.Context, a *onesv1alpha1.GPUAllocation, reason, msg string) (ctrl.Result, error) {

@@ -67,10 +67,13 @@ func (r *VPCPeeringReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 				return r.onesError(ctx, p, base, fmt.Sprintf("get peering: %v", err))
 			}
 			if remote != nil || err != nil {
-				vpc, peer := deletePair(p, remote)
-				log.Info("deleting ONES VPC peering", "fabric", fabric, "peering", name)
-				if err := r.ONES.DeleteVpcPeering(ctx, fabric, name, vpc, peer); err != nil && !onesclient.IsNotFound(err) {
-					return r.onesError(ctx, p, base, fmt.Sprintf("delete peering: %v", err))
+				if vpc, peer, ok := deletePair(p, remote); ok {
+					log.Info("deleting ONES VPC peering", "fabric", fabric, "peering", name)
+					if err := r.ONES.DeleteVpcPeering(ctx, fabric, name, vpc, peer); err != nil && !onesclient.IsNotFound(err) {
+						return r.onesError(ctx, p, base, fmt.Sprintf("delete peering: %v", err))
+					}
+				} else {
+					log.Info("leaving ONES VPC peering alone: it joins other VPCs than the spec", "fabric", fabric, "peering", name)
 				}
 			}
 		}
@@ -159,23 +162,40 @@ func remotePair(p *ones.VPCPeering) (string, string, bool) {
 	return "", "", false
 }
 
-// deletePair returns the VPCs to name when deleting the peering: the pair ONES
-// holds when it differs from the spec (an adopted peering can join other VPCs
-// than the spec names), with the tenant's VPC first as ONES requires. ONES
-// reports a pair sorted, which can put the storage VPC first.
-func deletePair(p *onesv1alpha1.VPCPeering, remote *ones.VPCPeering) (string, string) {
-	vpc, peer := p.Spec.VPC, p.Spec.PeerVPC
-	if a, b, ok := remotePair(remote); ok && !samePair(a, b, vpc, peer) {
+// deletePair returns the VPCs to name when deleting the peering, with the
+// tenant's VPC first as ONES requires (ONES reports a pair sorted, which can
+// put the storage VPC first). It names the storage VPC as ONES reports it,
+// which can be spelled differently from the spec. ok is false when ONES's
+// peering joins other VPCs than the spec: the operator did not make it, so it
+// leaves it alone.
+func deletePair(p *onesv1alpha1.VPCPeering, remote *ones.VPCPeering) (vpc, peer string, ok bool) {
+	vpc, peer = p.Spec.VPC, p.Spec.PeerVPC
+	if a, b, found := remotePair(remote); found && !samePair(a, b, vpc, peer) {
+		if !sameVPCs(a, b, vpc, peer) {
+			return "", "", false
+		}
 		vpc, peer = a, b
 	}
 	if !strings.HasSuffix(vpc, "-north-south") && strings.HasSuffix(peer, "-north-south") {
-		return peer, vpc
+		return peer, vpc, true
 	}
-	return vpc, peer
+	return vpc, peer, true
 }
 
 func samePair(a, b, x, y string) bool {
 	return (a == x && b == y) || (a == y && b == x)
+}
+
+// sameVPCs is samePair allowing for the storage VPC's two spellings,
+// <fabric>-Storage and <fabric>-Storage-VPC.
+func sameVPCs(a, b, x, y string) bool {
+	norm := func(v string) string {
+		if s := strings.TrimSuffix(v, "-VPC"); strings.HasSuffix(s, "-Storage") {
+			return s
+		}
+		return v
+	}
+	return samePair(norm(a), norm(b), norm(x), norm(y))
 }
 
 func (r *VPCPeeringReconciler) onesError(ctx context.Context, p, base *onesv1alpha1.VPCPeering, msg string) (ctrl.Result, error) {

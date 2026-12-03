@@ -17,6 +17,9 @@ limitations under the License.
 package v1alpha1
 
 import (
+	"fmt"
+	"slices"
+
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 )
@@ -152,4 +155,26 @@ func init() {
 		s.AddKnownTypes(SchemeGroupVersion, &GPUAllocation{}, &GPUAllocationList{})
 		return nil
 	})
+}
+
+// ConflictWith says why two GPUAllocations cannot both list this server, one
+// as s and the other as o, or "" when they can: only for different tenants,
+// both marking it shared, with no GPU in common.
+func (s GPUServer) ConflictWith(o GPUServer, sameTenant bool) string {
+	switch {
+	case sameTenant:
+		return "for the same tenant"
+	case s.Shared == nil || !*s.Shared || o.Shared == nil || !*o.Shared:
+		return "for another tenant; set shared: true in both to share it"
+	}
+	var common []string
+	for _, g := range s.GPUs {
+		if slices.Contains(o.GPUs, g) {
+			common = append(common, g)
+		}
+	}
+	if len(common) > 0 {
+		return fmt.Sprintf("with GPUs %v for another tenant", common)
+	}
+	return ""
 }

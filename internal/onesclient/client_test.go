@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/aviznetworks/ones-gfx-sdk/ones-gfx-sdk-go/ones"
+	ones_gfx "github.com/aviznetworks/ones-gfx-sdk/ones-gfx-sdk-go/ones_gfx"
 )
 
 // newTestClient returns a Client for a test server with a self-signed
@@ -159,5 +160,58 @@ func TestLogsInAgainAfterExpiredSession(t *testing.T) {
 	}
 	if got := tenantCalls.Load(); got != 2 {
 		t.Errorf("tenant calls = %d, want 2 (403, then retry)", got)
+	}
+}
+
+// TestLogsInAgainWhenARefreshedTokenIsRejected checks the retry when the SDK
+// refreshes the token inside the call and ONES then rejects the new token: the
+// operator must log in again rather than retry with the rejected token.
+func TestLogsInAgainWhenARefreshedTokenIsRejected(t *testing.T) {
+	var logins atomic.Int32
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case loginPath:
+			_, _ = fmt.Fprintf(w, `{"data":{"message":"ok","token":"login-%d","isPwdResetNeeded":false}}`, logins.Add(1))
+		case refreshPath:
+			_, _ = w.Write([]byte(`{"data":{"message":"ok","token":"refreshed"}}`))
+		case "/api/fm/fabrics/fab1/tenants/blue":
+			if r.Header.Get("authorization") == "refreshed" {
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = w.Write([]byte(`{"message":"session expired"}`))
+				return
+			}
+			_, _ = w.Write([]byte(`{"tenant":{"id":7,"name":"blue","fabricName":"fab1","config_status":"1"}}`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+
+	c := newTestClient(t, srv.URL)
+	c.session.set("old")
+	c.session.mu.Lock()
+	c.session.renewAt = time.Now().Add(-time.Minute) // due for a proactive refresh
+	c.session.mu.Unlock()
+
+	if _, err := c.GetTenant(context.Background(), "fab1", "blue"); err != nil {
+		t.Fatalf("GetTenant: %v", err)
+	}
+	if got := logins.Load(); got != 1 {
+		t.Errorf("logins = %d, want 1 (after the refreshed token was rejected)", got)
+	}
+}
+
+// TestIsNotAllocated checks that only ONES's "not currently allocated" 409
+// counts as a GPU already unmapped, not another conflict such as a busy fabric.
+func TestIsNotAllocated(t *testing.T) {
+	conflict := func(msg string) error {
+		return &ones.ConflictError{APIError: ones_gfx.APIError{StatusCode: 409, Message: msg}}
+	}
+	if !IsNotAllocated(conflict("One or more GPUs are not currently allocated to this tenant.")) {
+		t.Error("not-allocated 409 not recognised")
+	}
+	if IsNotAllocated(conflict("fabric is busy")) {
+		t.Error("another 409 taken for not allocated")
 	}
 }

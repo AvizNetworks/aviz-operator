@@ -60,6 +60,7 @@ type sessionServer struct {
 	used              []string
 	login             func(n int32) string
 	refresh           func() (string, int)
+	reject            string // a token ONES no longer accepts
 }
 
 func (s *sessionServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -72,6 +73,14 @@ func (s *sessionServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		tok, code := s.refresh()
 		w.WriteHeader(code)
 		_, _ = fmt.Fprintf(w, `{"data":{"token":%q}}`, tok)
+	case mePath:
+		s.mu.Lock()
+		s.used = append(s.used, r.Header.Get("authorization"))
+		s.mu.Unlock()
+		if s.reject != "" && r.Header.Get("authorization") == s.reject {
+			w.WriteHeader(http.StatusForbidden)
+		}
+		_, _ = w.Write([]byte(`{"data":{}}`))
 	case tenantPath:
 		s.mu.Lock()
 		s.used = append(s.used, r.Header.Get("authorization"))
@@ -169,16 +178,31 @@ func TestRenewsOnce(t *testing.T) {
 	}
 }
 
-// TestPing checks that Ping logs in, and fails when ONES rejects the login.
+// TestPing checks that Ping logs in, keeps a valid token instead of renewing
+// it on every ping, and fails when ONES rejects the login.
 func TestPing(t *testing.T) {
-	s := &sessionServer{login: func(int32) string { return "tok-a" }}
+	s := &sessionServer{login: func(int32) string { return jwt("tok-a", 0, time.Hour) }}
 	srv := httptest.NewTLSServer(s)
 	defer srv.Close()
-	if err := newTestClient(t, srv.URL).Ping(context.Background()); err != nil {
-		t.Fatalf("Ping: %v", err)
+	c := newTestClient(t, srv.URL)
+	for range 3 {
+		if err := c.Ping(context.Background()); err != nil {
+			t.Fatalf("Ping: %v", err)
+		}
 	}
-	if s.logins.Load() != 1 {
-		t.Errorf("logins = %d, want 1", s.logins.Load())
+	if s.logins.Load() != 1 || s.refreshes.Load() != 0 {
+		t.Errorf("logins, refreshes = %d, %d, want 1, 0", s.logins.Load(), s.refreshes.Load())
+	}
+	if len(s.used) != 2 {
+		t.Errorf("authenticated reads = %d, want 2 (after the first ping logged in)", len(s.used))
+	}
+
+	s.reject = c.session.current()
+	if err := c.Ping(context.Background()); err != nil {
+		t.Fatalf("Ping with a revoked token: %v", err)
+	}
+	if s.logins.Load() != 2 {
+		t.Errorf("logins = %d, want 2: a revoked token must lead to a new login", s.logins.Load())
 	}
 
 	down := httptest.NewTLSServer(http.NotFoundHandler())
@@ -326,5 +350,26 @@ func TestNotConfigured(t *testing.T) {
 	}
 	if err := Unconfigured().Ping(context.Background()); !errors.Is(err, ErrNotConfigured) {
 		t.Errorf("Ping error = %v, want ErrNotConfigured", err)
+	}
+}
+
+// TestHungLoginTimesOut checks that a login ONES never answers fails after
+// sessionTimeout rather than holding callers for the whole call timeout.
+func TestHungLoginTimesOut(t *testing.T) {
+	defer func(d time.Duration) { sessionTimeout = d }(sessionTimeout)
+	sessionTimeout = 200 * time.Millisecond
+	release := make(chan struct{})
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		<-release // answers only once the test is over
+	}))
+	defer srv.Close()
+	defer close(release)
+	c := newTestClient(t, srv.URL)
+	start := time.Now()
+	if err := c.session.relogin(""); err == nil {
+		t.Fatal("relogin succeeded against a server that never answers")
+	}
+	if d := time.Since(start); d > 5*time.Second {
+		t.Errorf("relogin took %v, want about %v", d, sessionTimeout)
 	}
 }

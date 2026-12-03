@@ -88,8 +88,9 @@ The other two controllers follow the same pattern:
 - **VPCPeering** creates the peering if it's missing, as an async ONES
   operation that it polls, and checks that the two VPCs match the spec. A
   peering has no `config_status`, so it's Ready as soon as ONES reports it.
-  On deletion it removes the peering only if ONES has it, naming the VPCs ONES
-  reports for it.
+  On deletion it removes the peering only if ONES has it and it joins the
+  spec's VPCs (the storage VPC may be spelled `<fabric>-Storage` or
+  `<fabric>-Storage-VPC`); a peering that joins other VPCs is left alone.
 - **Deleting a Tenant** waits until its GPUAllocations are gone, deletes the
   tenant in ONES, and then removes the finalizer.
 
@@ -181,21 +182,25 @@ change:
 - a Tenant whose ONES name (`spec.tenantName`, or the object name) ONES would
   refuse: it must start with a letter, have at most 12 characters, and contain
   only letters, digits, `-` and `_`;
-- a Tenant without `maxGpusAllowed`, which ONES requires;
+- a Tenant without `maxGpusAllowed`, which ONES requires (neither this nor
+  the name rule applies to a Tenant that adopts an existing ONES tenant);
 - a Tenant for a ONES tenant (fabric and name) that another Tenant in the
   cluster already manages, since deleting either would delete it;
-- a VPCPeering naming a VPC ONES would refuse: each VPC must be the fabric's
-  storage VPC (`<fabric>-Storage-VPC`) or a tenant VPC
-  (`<tenant>-<fabric>-north-south`);
 - a VPCPeering whose ONES peering, by name or by VPC pair, another VPCPeering
   already manages;
 - a GPUAllocation server that another GPUAllocation on the same fabric
   already lists. Two allocations may share a server only for different
   tenants, both with `shared: true`, and without a GPU in common.
 
+It warns, without rejecting, about a VPCPeering VPC not named like the
+fabric's storage VPC (`<fabric>-Storage-VPC`) or a tenant VPC
+(`<tenant>-<fabric>-north-south`): ONES names are usually so, but the storage
+VPC is whatever `defaultStorageName` in `GET /fabrics` reports.
 A GPUAllocation whose Tenant does not exist yet is accepted with a warning.
 Deletions and metadata updates are never checked, so cleanup cannot be
-blocked. The CRDs also reject a VPCPeering with `vpc` equal to `peerVpc`.
+blocked. If the webhook cannot be reached, creates fail and updates go
+through. Either way the controller does not attach a server that another
+GPUAllocation holds: it sets Ready=False, reason=ServerConflict, and waits. The CRDs also reject a VPCPeering with `vpc` equal to `peerVpc`.
 `ENABLE_WEBHOOKS=false` turns the webhooks off, for example with `make run`.
 
 ### Existing ONES objects
