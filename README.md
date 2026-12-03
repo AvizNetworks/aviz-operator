@@ -1,6 +1,6 @@
 # aviz-operator
 
-A Kubernetes operator for **Aviz ONES Spectrum-X** fabrics. You declare
+A Kubernetes operator for **Aviz ONES AI** fabrics. You declare
 ONES tenants, GPU server allocations and VPC peerings as Kubernetes objects,
 and the operator creates, updates and deletes them in ONES Fabric Manager
 through the [ONES GFX Go SDK](https://github.com/AvizNetworks/ones-gfx-sdk).
