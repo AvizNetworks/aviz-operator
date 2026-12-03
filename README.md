@@ -274,7 +274,14 @@ Each GitHub release `vX.Y.Z` comes with the image tag `vX.Y.Z` and:
   cert-manager, which must be installed first;
 - `install-openshift.yaml`: the same, with the certificate from the OpenShift
   service CA;
-- `aviz-operator-X.Y.Z.tgz`: a Helm chart (cert-manager by default).
+- `aviz-operator-X.Y.Z.tgz`: a Helm chart (cert-manager by default), also
+  published as `oci://ghcr.io/aviznetworks/charts/aviz-operator` and listed on
+  Artifact Hub.
+
+The installers and the chart use the image from
+`ghcr.io/aviznetworks/aviz-operator`, which any Kubernetes cluster can pull.
+On OpenShift, the certified operator in OperatorHub uses the same image from
+`registry.connect.redhat.com`.
 
 Create the `ones-credentials` Secret (see [Deploy](#deploy)) in
 `aviz-operator-system`, then for example:
@@ -282,7 +289,8 @@ Create the `ones-credentials` Secret (see [Deploy](#deploy)) in
 ```sh
 kubectl apply -f install.yaml
 # or
-helm install aviz-operator aviz-operator-X.Y.Z.tgz -n aviz-operator-system
+helm install aviz-operator oci://ghcr.io/aviznetworks/charts/aviz-operator \
+  --version X.Y.Z -n aviz-operator-system
 ```
 
 ### Helm on vanilla Kubernetes
@@ -300,7 +308,8 @@ kubectl -n aviz-operator-system create secret generic ones-credentials \
   --from-literal=ONES_HOST=https://<ones-host> \
   --from-literal=ONES_USERNAME=<user> \
   --from-literal=ONES_PASSWORD=<password>
-helm install aviz-operator aviz-operator-X.Y.Z.tgz -n aviz-operator-system --wait
+helm install aviz-operator oci://ghcr.io/aviznetworks/charts/aviz-operator \
+  -n aviz-operator-system --wait
 kubectl get pods -n aviz-operator-system
 ```
 
