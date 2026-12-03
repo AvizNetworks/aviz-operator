@@ -11,12 +11,8 @@ through the [ONES GFX Go SDK](https://github.com/AvizNetworks/ones-gfx-sdk).
 
 | Operator version | ONES Fabric Manager | Notes |
 |---|---|---|
-| v0.1.x | 4.5+ | Full support: Tenant, GPUAllocation, VPCPeering |
-| v0.1.x | 4.4 | Partial, not yet validated: VPCPeering is not available (FM 4.4 cannot read peerings back), and Tenant and GPUAllocation have not been run against a 4.4 FM |
+| v0.1.x | 4.4 
 
-The operator does not check the FM version up front. Against an FM older
-than 4.5, a VPCPeering reports it in its `Ready` condition and nothing is
-created.
 
 ## Architecture
 
