@@ -77,13 +77,8 @@ var _ = Describe("GPUAllocation controller", func() {
 
 	It("attaches servers to a new tenant that ONES has not configured yet", func() {
 		// ONES leaves a new tenant NotStarted until servers attach.
-		setConfigStatus := func(s ones.ConfigStatus) {
-			fakeAPI.mu.Lock()
-			defer fakeAPI.mu.Unlock()
-			fakeAPI.configStatus = s
-		}
-		setConfigStatus(ones.ConfigStatusNotStarted)
-		DeferCleanup(setConfigStatus, ones.ConfigStatusPass)
+		fakeAPI.SetConfigStatus(ones.ConfigStatusNotStarted)
+		DeferCleanup(fakeAPI.SetConfigStatus, ones.ConfigStatusPass)
 
 		t := newTenant("gpu-t4", "fab2")
 		Expect(k8sClient.Create(ctx, t)).To(Succeed())

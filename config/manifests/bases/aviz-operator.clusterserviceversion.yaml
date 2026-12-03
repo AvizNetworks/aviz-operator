@@ -1,0 +1,72 @@
+apiVersion: operators.coreos.com/v1alpha1
+kind: ClusterServiceVersion
+metadata:
+  annotations:
+    alm-examples: '[]'
+    capabilities: Basic Install
+    operatorframework.io/suggested-namespace: aviz-operator-system
+  name: aviz-operator.v0.0.0
+  namespace: placeholder
+spec:
+  apiservicedefinitions: {}
+  customresourcedefinitions:
+    owned:
+    - description: GPUAllocation attaches GPU servers, or individual GPUs, to a Tenant.
+      displayName: GPUAllocation
+      kind: GPUAllocation
+      name: gpuallocations.ones.aviznetworks.com
+      version: v1alpha1
+    - description: Tenant is a ONES Spectrum-X tenant on one fabric.
+      displayName: Tenant
+      kind: Tenant
+      name: tenants.ones.aviznetworks.com
+      version: v1alpha1
+    - description: VPCPeering leaks routes between two VPCs on a ONES fabric.
+      displayName: VPCPeering
+      kind: VPCPeering
+      name: vpcpeerings.ones.aviznetworks.com
+      version: v1alpha1
+  description: |
+    aviz-operator manages Aviz ONES Spectrum-X fabrics from Kubernetes. You
+    declare ONES tenants, GPU server allocations and VPC peerings as
+    Kubernetes objects, and the operator creates, updates and deletes them in
+    ONES Fabric Manager.
+
+    Before installing, create the Secret `ones-credentials` in the operator's
+    namespace with ONES_HOST, ONES_USERNAME and ONES_PASSWORD (and
+    ONES_INSECURE=true for a self-signed ONES certificate).
+  displayName: Aviz ONES Operator
+  icon:
+  - base64data: PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCA2NCA2NCI+PHJlY3Qgd2lkdGg9IjY0IiBoZWlnaHQ9IjY0IiByeD0iMTIiIGZpbGw9IiMxZDRmOTEiLz48ZyBzdHJva2U9IiNmZmYiIHN0cm9rZS13aWR0aD0iMyIgZmlsbD0ibm9uZSI+PGNpcmNsZSBjeD0iMjAiIGN5PSIyMCIgcj0iNiIvPjxjaXJjbGUgY3g9IjQ0IiBjeT0iMjAiIHI9IjYiLz48Y2lyY2xlIGN4PSIzMiIgY3k9IjQ0IiByPSI2Ii8+PHBhdGggZD0iTTI1IDIzbDUgMTZNMzkgMjNsLTUgMTZNMjYgMjBoMTIiLz48L2c+PC9zdmc+
+    mediatype: image/svg+xml
+  install:
+    spec:
+      deployments: null
+    strategy: ""
+  installModes:
+  - supported: false
+    type: OwnNamespace
+  - supported: false
+    type: SingleNamespace
+  - supported: false
+    type: MultiNamespace
+  - supported: true
+    type: AllNamespaces
+  keywords:
+  - ones
+  - spectrum-x
+  - networking
+  - gpu
+  - tenant
+  links:
+  - name: Source
+    url: https://github.com/AvizNetworks/aviz-operator
+  maintainers:
+  - email: rishab.haltore@aviznetworks.com
+    name: Rishab Arun Haltore
+  maturity: alpha
+  minKubeVersion: 1.31.0
+  provider:
+    name: Aviz Networks
+    url: https://aviznetworks.com
+  version: 0.0.0

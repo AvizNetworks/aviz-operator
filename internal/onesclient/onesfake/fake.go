@@ -14,7 +14,9 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package controller
+// Package onesfake is an in-memory ONES Fabric Manager. The controller tests
+// use it, and the operator runs on it when ONES_SIMULATOR is set.
+package onesfake
 
 import (
 	"context"
@@ -29,22 +31,23 @@ import (
 	"github.com/aviznetworks/aviz-operator/internal/onesclient"
 )
 
-// fakeONES is an in-memory ONES Fabric Manager.
-type fakeONES struct {
+// Fake is an in-memory ONES Fabric Manager. It is safe for concurrent use.
+type Fake struct {
 	mu       sync.Mutex
 	tenants  map[string]*ones.Tenant        // fabric/name
 	servers  map[string][]string            // fabric/tenant -> attached servers
 	gpus     map[string]map[string][]string // fabric/tenant -> server -> GPUs
 	peerings map[string]*ones.VPCPeering    // fabric/name
 	calls    []string
-	// configStatus is what new tenants report.
+	// configStatus is what new tenants report; see SetConfigStatus.
 	configStatus ones.ConfigStatus
 }
 
-var _ onesclient.API = (*fakeONES)(nil)
+var _ onesclient.API = (*Fake)(nil)
 
-func newFakeONES() *fakeONES {
-	return &fakeONES{
+// New returns an empty Fake whose new tenants report config status Pass.
+func New() *Fake {
+	return &Fake{
 		tenants:      map[string]*ones.Tenant{},
 		servers:      map[string][]string{},
 		gpus:         map[string]map[string][]string{},
@@ -63,40 +66,60 @@ func conflict(what string) error {
 	return &ones.ConflictError{APIError: ones_gfx.APIError{StatusCode: 409, Message: what + " already exists"}}
 }
 
-func (f *fakeONES) record(format string, args ...any) {
+func (f *Fake) record(format string, args ...any) {
 	f.calls = append(f.calls, fmt.Sprintf(format, args...))
 }
 
+// NewSimulator returns a Fake that behaves like ONES for a running operator:
+// a new tenant is NotStarted until servers attach.
+func NewSimulator() *Fake {
+	f := New()
+	f.configStatus = ones.ConfigStatusNotStarted
+	return f
+}
+
+// SetConfigStatus sets the config status new tenants report. With
+// ConfigStatusNotStarted a tenant turns Pass when servers first attach, as in
+// ONES.
+func (f *Fake) SetConfigStatus(s ones.ConfigStatus) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.configStatus = s
+}
+
+// Ping always succeeds.
+func (f *Fake) Ping(context.Context) error { return nil }
+
 // Calls returns the mutating calls made so far.
-func (f *fakeONES) Calls() []string {
+func (f *Fake) Calls() []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return slices.Clone(f.calls)
 }
 
 // AddTenant creates a tenant out of band, as if made outside the operator.
-func (f *fakeONES) AddTenant(fabric, name string) {
+func (f *Fake) AddTenant(fabric, name string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.tenants[key(fabric, name)] = &ones.Tenant{ID: 99, Name: name, FabricName: fabric, ConfigStatus: f.configStatus}
 }
 
 // AttachOutOfBand attaches a server without the operator.
-func (f *fakeONES) AttachOutOfBand(fabric, tenant, server string) {
+func (f *Fake) AttachOutOfBand(fabric, tenant, server string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	k := key(fabric, tenant)
 	f.servers[k] = append(f.servers[k], server)
 }
 
-func (f *fakeONES) HasTenant(fabric, name string) bool {
+func (f *Fake) HasTenant(fabric, name string) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	_, ok := f.tenants[key(fabric, name)]
 	return ok
 }
 
-func (f *fakeONES) Servers(fabric, tenant string) []string {
+func (f *Fake) Servers(fabric, tenant string) []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	s := slices.Clone(f.servers[key(fabric, tenant)])
@@ -104,7 +127,7 @@ func (f *fakeONES) Servers(fabric, tenant string) []string {
 	return s
 }
 
-func (f *fakeONES) GPUs(fabric, tenant, server string) []string {
+func (f *Fake) GPUs(fabric, tenant, server string) []string {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	g := slices.Clone(f.gpus[key(fabric, tenant)][server])
@@ -112,14 +135,14 @@ func (f *fakeONES) GPUs(fabric, tenant, server string) []string {
 	return g
 }
 
-func (f *fakeONES) HasPeering(fabric, name string) bool {
+func (f *Fake) HasPeering(fabric, name string) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	_, ok := f.peerings[key(fabric, name)]
 	return ok
 }
 
-func (f *fakeONES) GetTenant(_ context.Context, fabric, name string) (*ones.Tenant, error) {
+func (f *Fake) GetTenant(_ context.Context, fabric, name string) (*ones.Tenant, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	t, ok := f.tenants[key(fabric, name)]
@@ -131,7 +154,7 @@ func (f *fakeONES) GetTenant(_ context.Context, fabric, name string) (*ones.Tena
 	return &c, nil
 }
 
-func (f *fakeONES) CreateTenant(_ context.Context, req ones.CreateTenantRequest, _ string) error {
+func (f *Fake) CreateTenant(_ context.Context, req ones.CreateTenantRequest, _ string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	k := key(req.FabricName, req.TenantName)
@@ -148,7 +171,7 @@ func (f *fakeONES) CreateTenant(_ context.Context, req ones.CreateTenantRequest,
 	return nil
 }
 
-func (f *fakeONES) DeleteTenant(_ context.Context, fabric, name string) error {
+func (f *Fake) DeleteTenant(_ context.Context, fabric, name string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	k := key(fabric, name)
@@ -163,7 +186,7 @@ func (f *fakeONES) DeleteTenant(_ context.Context, fabric, name string) error {
 	return nil
 }
 
-func (f *fakeONES) UpdateTenantServers(_ context.Context, req ones.UpdateTenantServersRequest) error {
+func (f *Fake) UpdateTenantServers(_ context.Context, req ones.UpdateTenantServersRequest) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	k := key(req.FabricName, req.TenantName)
@@ -190,7 +213,7 @@ func (f *fakeONES) UpdateTenantServers(_ context.Context, req ones.UpdateTenantS
 	return nil
 }
 
-func (f *fakeONES) ModifyGpuAllocations(_ context.Context, req ones.ModifyAllocationsRequest) error {
+func (f *Fake) ModifyGpuAllocations(_ context.Context, req ones.ModifyAllocationsRequest) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	k := key(req.FabricName, req.TenantName)
@@ -217,20 +240,33 @@ func (f *fakeONES) ModifyGpuAllocations(_ context.Context, req ones.ModifyAlloca
 	return nil
 }
 
-func (f *fakeONES) GetVpcPeering(_ context.Context, fabric, name string) (*ones.VPCPeering, error) {
+func (f *Fake) GetVpcPeering(_ context.Context, fabric, name string) (*ones.VPCPeering, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	p, ok := f.peerings[key(fabric, name)]
 	if !ok {
 		return nil, nil
 	}
+	// Like ONES, a read by name reports the pair as Vpcs, not Vpc and PeerVpc.
 	c := *p
+	c.Vpcs, c.Vpc, c.PeerVpc = []string{p.Vpc, p.PeerVpc}, "", ""
 	return &c, nil
 }
 
-func (f *fakeONES) CreateVpcPeering(_ context.Context, fabric, name, vpc, peer, _ string) error {
+// unknownVPC reports whether a VPC name is one the Fake treats as missing:
+// like ONES, it rejects such a name with 400 on create and on delete.
+func unknownVPC(vpc string) bool { return strings.HasPrefix(vpc, "no-such-") }
+
+func invalidVPC(vpc string) error {
+	return &ones.BadRequestError{APIError: ones_gfx.APIError{StatusCode: 400, Message: "invalid VPC name " + vpc}}
+}
+
+func (f *Fake) CreateVpcPeering(_ context.Context, fabric, name, vpc, peer, _ string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if unknownVPC(vpc) || unknownVPC(peer) {
+		return invalidVPC(peer)
+	}
 	k := key(fabric, name)
 	if _, ok := f.peerings[k]; ok {
 		return conflict("peering")
@@ -240,15 +276,18 @@ func (f *fakeONES) CreateVpcPeering(_ context.Context, fabric, name, vpc, peer, 
 	return nil
 }
 
-func (f *fakeONES) DeleteVpcPeering(_ context.Context, fabric, name, vpc, peer string) error {
+func (f *Fake) DeleteVpcPeering(_ context.Context, fabric, name, vpc, peer string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if unknownVPC(vpc) || unknownVPC(peer) {
+		return invalidVPC(peer)
+	}
 	k := key(fabric, name)
 	p, ok := f.peerings[k]
 	if !ok {
 		return notFound("peering")
 	}
-	if !samePair(p.Vpc, p.PeerVpc, vpc, peer) {
+	if (p.Vpc != vpc || p.PeerVpc != peer) && (p.Vpc != peer || p.PeerVpc != vpc) {
 		return &ones.BadRequestError{APIError: ones_gfx.APIError{StatusCode: 400, Message: "VPC_PEERING_PAIR_MISMATCH"}}
 	}
 	f.record("DeleteVpcPeering %s", k)

@@ -25,6 +25,7 @@ import (
 // no update call for a peering, so the spec is immutable.
 //
 // +kubebuilder:validation:XValidation:rule="self == oldSelf",message="VPCPeering spec is immutable; delete and recreate it to change it"
+// +kubebuilder:validation:XValidation:rule="self.vpc != self.peerVpc",message="vpc and peerVpc must be different VPCs"
 type VPCPeeringSpec struct {
 	// Fabric is the ONES fabric both VPCs live on.
 	// +kubebuilder:validation:MinLength=1

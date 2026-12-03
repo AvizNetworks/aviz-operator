@@ -42,7 +42,8 @@ type TenantSpec struct {
 	Description string `json:"description,omitempty"`
 
 	// MaxGpusAllowed is the tenant's GPU quota: a positive number, or -1 for
-	// no cap. Omit to take the ONES default.
+	// no cap. ONES Fabric Manager 4.5 refuses a tenant without one, so the
+	// admission webhook requires it on new Tenants.
 	// +kubebuilder:validation:XValidation:rule="self == -1 || self > 0",message="maxGpusAllowed must be -1 (unlimited) or a positive number"
 	// +optional
 	MaxGpusAllowed *int `json:"maxGpusAllowed,omitempty"`

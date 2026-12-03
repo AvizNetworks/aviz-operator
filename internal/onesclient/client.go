@@ -20,13 +20,14 @@ package onesclient
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"errors"
 	"fmt"
 	"net/http"
 	"os"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/aviznetworks/ones-gfx-sdk/ones-gfx-sdk-go/ones"
@@ -43,6 +44,9 @@ type API interface {
 	GetVpcPeering(ctx context.Context, fabric, name string) (*ones.VPCPeering, error)
 	CreateVpcPeering(ctx context.Context, fabric, name, vpc, peerVpc, idempotencyKey string) error
 	DeleteVpcPeering(ctx context.Context, fabric, name, vpc, peerVpc string) error
+
+	// Ping checks that ONES answers and accepts the operator's login.
+	Ping(ctx context.Context) error
 }
 
 // Config holds the ONES connection settings.
@@ -53,18 +57,40 @@ type Config struct {
 	Password string
 	// Insecure skips TLS certificate verification.
 	Insecure bool
+	// CAFile is a PEM bundle of CAs to verify ONES against, instead of the
+	// system roots.
+	CAFile string
+	// ClientCertFile and ClientKeyFile are a PEM client certificate and key
+	// presented to ONES (mutual TLS).
+	ClientCertFile, ClientKeyFile string
 	// CallTimeout bounds each synchronous ONES call.
 	CallTimeout time.Duration
+	// Simulator runs the operator against an in-memory ONES instead of a real
+	// one; the other settings are then ignored.
+	Simulator bool
 }
 
-// ConfigFromEnv reads ONES_HOST, ONES_USERNAME, ONES_PASSWORD, ONES_INSECURE
-// and ONES_CALL_TIMEOUT.
+// ConfigFromEnv reads ONES_HOST, ONES_USERNAME, ONES_PASSWORD, ONES_INSECURE,
+// ONES_CA_FILE, ONES_CLIENT_CERT_FILE, ONES_CLIENT_KEY_FILE, ONES_CALL_TIMEOUT
+// and ONES_SIMULATOR.
 func ConfigFromEnv() (Config, error) {
 	c := Config{
-		Host:        strings.TrimSpace(os.Getenv("ONES_HOST")),
-		Username:    os.Getenv("ONES_USERNAME"),
-		Password:    os.Getenv("ONES_PASSWORD"),
-		CallTimeout: 5 * time.Minute,
+		Host:           strings.TrimSpace(os.Getenv("ONES_HOST")),
+		Username:       os.Getenv("ONES_USERNAME"),
+		Password:       os.Getenv("ONES_PASSWORD"),
+		CAFile:         os.Getenv("ONES_CA_FILE"),
+		ClientCertFile: os.Getenv("ONES_CLIENT_CERT_FILE"),
+		ClientKeyFile:  os.Getenv("ONES_CLIENT_KEY_FILE"),
+		CallTimeout:    5 * time.Minute,
+	}
+	if v := os.Getenv("ONES_SIMULATOR"); v != "" {
+		b, err := strconv.ParseBool(v)
+		if err != nil {
+			return c, fmt.Errorf("ONES_SIMULATOR: %w", err)
+		}
+		if c.Simulator = b; b {
+			return c, nil
+		}
 	}
 	if v := os.Getenv("ONES_INSECURE"); v != "" {
 		b, err := strconv.ParseBool(v)
@@ -93,62 +119,97 @@ func ConfigFromEnv() (Config, error) {
 	if len(missing) > 0 {
 		return c, fmt.Errorf("missing ONES settings: %s", strings.Join(missing, ", "))
 	}
+	if (c.ClientCertFile == "") != (c.ClientKeyFile == "") {
+		return c, errors.New("ONES_CLIENT_CERT_FILE and ONES_CLIENT_KEY_FILE must be set together")
+	}
+	if c.Insecure && c.CAFile != "" {
+		return c, errors.New("ONES_INSECURE and ONES_CA_FILE cannot be used together")
+	}
 	return c, nil
 }
 
-// Client implements API on top of the ONES GFX SDK. It logs in lazily, so the
-// manager starts even while ONES is unreachable, and logs in again when ONES
-// rejects an expired session (see call).
-type Client struct {
-	cfg Config
+// tlsConfig builds the TLS settings for every ONES connection, login included.
+func (c Config) tlsConfig() (*tls.Config, error) {
+	// Verification is off only when ONES_INSECURE asks for it, for the
+	// self-signed certificates ONES ships with.
+	tc := &tls.Config{InsecureSkipVerify: c.Insecure}
+	if c.CAFile != "" {
+		pem, err := os.ReadFile(c.CAFile)
+		if err != nil {
+			return nil, fmt.Errorf("ONES_CA_FILE: %w", err)
+		}
+		tc.RootCAs = x509.NewCertPool()
+		if !tc.RootCAs.AppendCertsFromPEM(pem) {
+			return nil, fmt.Errorf("ONES_CA_FILE: no PEM certificates in %s", c.CAFile)
+		}
+	}
+	if c.ClientCertFile != "" {
+		cert, err := tls.LoadX509KeyPair(c.ClientCertFile, c.ClientKeyFile)
+		if err != nil {
+			return nil, fmt.Errorf("ONES client certificate: %w", err)
+		}
+		tc.Certificates = []tls.Certificate{cert}
+	}
+	return tc, nil
+}
 
-	mu sync.Mutex
-	c  *ones.Client
+// Client implements API on top of the ONES GFX SDK. It logs in on the first
+// call, so the manager starts even while ONES is unreachable, renews the token
+// before it expires, and logs in again when ONES rejects the session (see
+// call).
+type Client struct {
+	c       *ones.Client
+	session *session
+	cfg     Config
 }
 
 var _ API = (*Client)(nil)
 
-// New returns a Client for cfg. It does not contact ONES.
-func New(cfg Config) *Client { return &Client{cfg: cfg} }
-
-func (o *Client) client() (*ones.Client, error) {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	if o.c != nil {
-		return o.c, nil
-	}
-	c, err := ones.InitializeWithCreds(o.cfg.Host, o.cfg.Username, o.cfg.Password,
-		ones.WithTLSVerify(!o.cfg.Insecure),
-		ones.WithClientTimeout(o.cfg.CallTimeout),
-	)
+// New returns a Client for cfg. It reads the TLS files but does not contact
+// ONES.
+func New(cfg Config) (*Client, error) {
+	tc, err := cfg.tlsConfig()
 	if err != nil {
-		return nil, fmt.Errorf("log in to ONES at %s: %w", o.cfg.Host, err)
+		return nil, err
 	}
-	o.c = c
-	return c, nil
+	root := strings.TrimRight(cfg.Host, "/")
+	// No proxy, like the SDK's own transport, so that logins and API calls
+	// take the same path.
+	s := newSession(root, cfg.Username, cfg.Password,
+		&http.Client{Timeout: cfg.CallTimeout, Transport: &http.Transport{TLSClientConfig: tc}})
+	// WithTLSVerify(true) makes the SDK use tc as given; tc itself skips
+	// verification when cfg.Insecure is set.
+	c := ones.NewClientWithAuth(root, s,
+		ones.WithTLSVerify(true),
+		ones.WithTLSConfig(tc),
+		ones.WithClientTimeout(cfg.CallTimeout),
+	)
+	return &Client{c: c, session: s, cfg: cfg}, nil
 }
 
-// call runs fn with the logged-in client. ONES answers an expired session with
-// 403, which the SDK does not refresh on, so on an authentication error call
-// logs in again and retries once. ONES rejected the first attempt, so the retry
-// cannot repeat a change.
+// call runs fn with the client. ONES answers an expired or revoked session
+// with 403, which the SDK does not recover from, so on an authentication error
+// call logs in again and retries once. ONES rejected the first attempt, so the
+// retry cannot repeat a change.
 func (o *Client) call(fn func(*ones.Client) error) error {
-	c, err := o.client()
-	if err != nil {
+	tok := o.session.current()
+	err := fn(o.c)
+	if !isAuth(err) {
 		return err
 	}
-	if err = fn(c); !isAuth(err) {
+	if tok == "" { // fn logged in first, so it used the token it got
+		tok = o.session.current()
+	}
+	if err := o.session.relogin(tok); err != nil {
 		return err
 	}
-	o.mu.Lock()
-	if o.c == c {
-		o.c = nil
-	}
-	o.mu.Unlock()
-	if c, err = o.client(); err != nil {
-		return err
-	}
-	return fn(c)
+	return fn(o.c)
+}
+
+// Ping renews the session, logging in if needed: it succeeds when the ONES
+// gateway answers and accepts the operator's credentials.
+func (o *Client) Ping(ctx context.Context) error {
+	return o.session.renew(ctx, o.session.current(), false)
 }
 
 // GetTenant returns nil, nil when the tenant does not exist.
@@ -278,6 +339,10 @@ func operationError(st *ones.OperationStatusItem) error {
 	}
 	return &apiErr
 }
+
+// IsPeeringReadsUnsupported reports whether err says that the Fabric Manager
+// cannot read VPC peerings (FM before 4.5.0).
+func IsPeeringReadsUnsupported(err error) bool { return errors.Is(err, errPeeringReadsUnsupported) }
 
 // errPeeringReadsUnsupported is returned when FM has no VPC peering read API.
 var errPeeringReadsUnsupported = errors.New(

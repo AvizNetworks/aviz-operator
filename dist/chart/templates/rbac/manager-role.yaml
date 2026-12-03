@@ -1,0 +1,44 @@
+apiVersion: rbac.authorization.k8s.io/v1
+{{- if .Values.rbac.namespaced }}
+kind: Role
+{{- else }}
+kind: ClusterRole
+{{- end }}
+metadata:
+{{- if .Values.rbac.namespaced }}
+  namespace: {{ .Release.Namespace }}
+{{- end }}
+  name: {{ include "aviz-operator.resourceName" (dict "suffix" "manager-role" "context" $) }}
+rules:
+- apiGroups:
+  - ones.aviznetworks.com
+  resources:
+  - gpuallocations
+  - tenants
+  - vpcpeerings
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
+  - ones.aviznetworks.com
+  resources:
+  - gpuallocations/finalizers
+  - tenants/finalizers
+  - vpcpeerings/finalizers
+  verbs:
+  - update
+- apiGroups:
+  - ones.aviznetworks.com
+  resources:
+  - gpuallocations/status
+  - tenants/status
+  - vpcpeerings/status
+  verbs:
+  - get
+  - patch
+  - update

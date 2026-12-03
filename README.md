@@ -9,40 +9,52 @@ through the [ONES GFX Go SDK](https://github.com/AvizNetworks/ones-gfx-sdk).
 
 The operator never talks to switches directly. It calls ONES Fabric Manager,
 which pushes configuration to the fabric and reports progress back as
-`config_status`.
+`config_status`. Before the Kubernetes API stores a resource, it asks the
+operator's admission webhooks, so a spec ONES would refuse is rejected at
+apply time.
 
 ```mermaid
 flowchart TB
-    user["kubectl or GitOps<br/><small>Applies resource YAML</small>"]
+    user["kubectl, oc or GitOps<br/><small>Applies resource YAML</small>"]
 
-    subgraph k8s["Kubernetes cluster"]
+    subgraph k8s["Kubernetes or OpenShift cluster"]
         api["Kubernetes API<br/><small>Stores resources and status</small>"]
-        secret["ones-credentials Secret<br/><small>Host, user, password</small>"]
-        subgraph op["aviz-operator"]
-            tc["Tenant controller"]
-            gc["GPUAllocation controller"]
-            vc["VPCPeering controller"]
-            oc["onesclient (ONES Go SDK)"]
+        subgraph op["aviz-operator pod"]
+            wh["Admission webhooks<br/><small>Refuse bad specs and duplicates</small>"]
+            ctl["Controllers<br/><small>Tenant · GPUAllocation · VPCPeering</small>"]
+            oc["onesclient (ONES Go SDK)<br/><small>Login renewal, optional mTLS</small>"]
+            mon["ONES monitor<br/><small>aviz_operator_ones_up</small>"]
         end
+        cert["Webhook certificate<br/><small>cert-manager, OpenShift service CA or OLM</small>"]
+        secret["Secrets<br/><small>ones-credentials; optional ones-tls</small>"]
     end
 
     fm["ONES Fabric Manager<br/><small>REST API at /api/fm</small>"]
     sw["Spectrum-X fabric switches<br/><small>VNI, VLAN, ports configured</small>"]
 
     user --> api
-    api <-->|watch, update status| op
-    secret --> op
-    tc & gc & vc --> oc
+    api -->|admit?| wh
+    api <-->|watch, update status| ctl
+    ctl --> oc
+    mon --> oc
+    cert --> wh
+    secret --> oc
     oc <-->|HTTPS| fm
     fm --> sw
 ```
 
+With `ONES_SIMULATOR=true`, an in-memory ONES takes the place of the
+`onesclient`, and nothing reaches a real fabric.
+
 ## Provisioning flow
 
-What the Tenant controller does each time it reconciles a Tenant:
+What happens to a Tenant: the admission check when it is applied, then what
+the Tenant controller does each time it reconciles it:
 
 ```mermaid
 flowchart TB
+    w{"Admission webhook<br/><small>Valid name, GPU quota,<br/>not a duplicate?</small>"}
+    r["Refused at apply<br/><small>Nothing reaches ONES</small>"]
     a["Tenant resource applied<br/><small>Finalizer added</small>"]
     b{"Tenant already<br/>exists in ONES?"}
     x["Ready=False, AlreadyExists<br/><small>Add adopt annotation to manage it</small>"]
@@ -53,6 +65,8 @@ flowchart TB
     g["GPUAllocations proceed<br/><small>Attach servers, then GPUs</small>"]
     h["Re-check every 5 minutes"]
 
+    w -->|no| r
+    w -->|yes| a
     a --> b
     b -->|exists, not ours| x
     b -->|no| c
@@ -71,9 +85,11 @@ The other two controllers follow the same pattern:
   ownership in status first, then asks ONES to attach it. With per-GPU scope it
   maps individual GPUs afterwards. Deletion runs in reverse: unmap GPUs, then
   detach servers.
-- **VPCPeering** creates the peering if it's missing and checks that the two
-  VPCs match the spec. A peering has no `config_status`, so it's Ready as soon
-  as ONES reports it.
+- **VPCPeering** creates the peering if it's missing, as an async ONES
+  operation that it polls, and checks that the two VPCs match the spec. A
+  peering has no `config_status`, so it's Ready as soon as ONES reports it.
+  On deletion it removes the peering only if ONES has it, naming the VPCs ONES
+  reports for it.
 - **Deleting a Tenant** waits until its GPUAllocations are gone, deletes the
   tenant in ONES, and then removes the finalizer.
 
@@ -100,7 +116,7 @@ metadata:
 spec:
   fabric: Fab101
   description: Training cluster tenant
-  maxGpusAllowed: 64       # -1 = unlimited; omit for the ONES default
+  maxGpusAllowed: 64       # GPU quota, -1 = unlimited; required by ONES 4.5
   shared: false
   deletionPolicy: Delete   # Retain keeps the tenant in ONES
 ```
@@ -157,6 +173,31 @@ To find the names: a tenant's VPC is `vpc` in
 `<tenant>-<fabric>-north-south`), and the fabric's default storage VPC is
 `defaultStorageName` in `GET /fabrics`.
 
+### Admission checks
+
+A validating webhook rejects, when an object is created or its servers
+change:
+
+- a Tenant whose ONES name (`spec.tenantName`, or the object name) ONES would
+  refuse: it must start with a letter, have at most 12 characters, and contain
+  only letters, digits, `-` and `_`;
+- a Tenant without `maxGpusAllowed`, which ONES requires;
+- a Tenant for a ONES tenant (fabric and name) that another Tenant in the
+  cluster already manages, since deleting either would delete it;
+- a VPCPeering naming a VPC ONES would refuse: each VPC must be the fabric's
+  storage VPC (`<fabric>-Storage-VPC`) or a tenant VPC
+  (`<tenant>-<fabric>-north-south`);
+- a VPCPeering whose ONES peering, by name or by VPC pair, another VPCPeering
+  already manages;
+- a GPUAllocation server that another GPUAllocation on the same fabric
+  already lists. Two allocations may share a server only for different
+  tenants, both with `shared: true`, and without a GPU in common.
+
+A GPUAllocation whose Tenant does not exist yet is accepted with a warning.
+Deletions and metadata updates are never checked, so cleanup cannot be
+blocked. The CRDs also reject a VPCPeering with `vpc` equal to `peerVpc`.
+`ENABLE_WEBHOOKS=false` turns the webhooks off, for example with `make run`.
+
 ### Existing ONES objects
 
 If a Tenant or VPCPeering with the same name already exists in ONES, the
@@ -177,7 +218,69 @@ deployment loads them from the Secret `ones-credentials`:
 | `ONES_USERNAME` | yes | ONES user |
 | `ONES_PASSWORD` | yes | ONES password |
 | `ONES_INSECURE` | no | `true` skips TLS certificate verification (self-signed certificates) |
+| `ONES_CA_FILE` | no | PEM CA bundle to verify ONES against, instead of the system roots. Not with `ONES_INSECURE` |
+| `ONES_CLIENT_CERT_FILE`, `ONES_CLIENT_KEY_FILE` | no | PEM client certificate and key for mutual TLS, set together |
 | `ONES_CALL_TIMEOUT` | no | Timeout for each ONES call, Go duration, default `5m` |
+| `ONES_SIMULATOR` | no | `true` runs against an in-memory ONES; the other settings are not needed |
+
+The operator logs in on its first call, renews the ONES token shortly before
+it expires, and logs in again if ONES rejects the session. Logins use the
+same TLS settings as every other call.
+
+For the CA and client certificate, create a Secret `ones-tls` in the
+operator's namespace. The deployment mounts it, if present, at
+`/etc/ones-tls`:
+
+```sh
+kubectl -n aviz-operator-system create secret generic ones-tls \
+  --from-file=ca.crt --from-file=tls.crt --from-file=tls.key
+# and in ones-credentials:
+#   ONES_CA_FILE=/etc/ones-tls/ca.crt
+#   ONES_CLIENT_CERT_FILE=/etc/ones-tls/tls.crt
+#   ONES_CLIENT_KEY_FILE=/etc/ones-tls/tls.key
+```
+
+Every minute the operator checks that ONES answers and accepts its login. The
+result is the metric `aviz_operator_ones_up` (1 or 0), and each change is
+logged ("ONES is reachable" / "ONES is not reachable"). It does not affect
+readiness: the controllers keep retrying while ONES is down.
+
+### Simulator
+
+With `ONES_SIMULATOR=true` the operator runs against an in-memory ONES, for
+demos and for trying manifests without a fabric. Nothing is sent anywhere,
+and the state is lost when the pod restarts. As in ONES, a new tenant stays
+`NotStarted` until a server is attached.
+
+## Install a release
+
+Each GitHub release `vX.Y.Z` comes with the image tag `vX.Y.Z` and:
+
+- `install.yaml`: everything in one file, with the webhook certificate from
+  cert-manager, which must be installed first;
+- `install-openshift.yaml`: the same, with the certificate from the OpenShift
+  service CA;
+- `aviz-operator-X.Y.Z.tgz`: a Helm chart (cert-manager by default).
+
+Create the `ones-credentials` Secret (see [Deploy](#deploy)) in
+`aviz-operator-system`, then for example:
+
+```sh
+kubectl apply -f install.yaml
+# or
+helm install aviz-operator aviz-operator-X.Y.Z.tgz -n aviz-operator-system
+```
+
+It also publishes the OLM bundle image `aviz-operator-bundle:vX.Y.Z`, for
+installing with Operator Lifecycle Manager (the OpenShift OperatorHub way);
+OLM provides the webhook certificate itself. `make bundle IMG=… VERSION=…`
+generates and validates the bundle locally, in `bundle/`.
+
+To publish a release, push a tag: `git tag vX.Y.Z && git push origin vX.Y.Z`.
+The release workflow needs the `ONES_SDK_SSH_KEY` secret, a key that can read
+the ONES SDK repository, which the other workflows need as well. It pushes the
+image to `ghcr.io/aviznetworks/aviz-operator` unless the repository variable
+`IMAGE_REPO` names another one (see `.github/workflows/release.yml`).
 
 ## Deploy
 
@@ -190,12 +293,18 @@ kubectl -n aviz-operator-system create secret generic ones-credentials \
   --from-literal=ONES_USERNAME=<user> \
   --from-literal=ONES_PASSWORD=<password> \
   --from-literal=ONES_INSECURE=true
-make deploy IMG=<registry>/aviz-operator:<tag>
+make deploy IMG=<registry>/aviz-operator:<tag>     # needs cert-manager; on OpenShift use make deploy-openshift
 kubectl apply -k config/samples/                  # edit the samples first
 ```
 
-`make build-installer IMG=…` writes a single `dist/install.yaml`. The Secret
-still has to be created separately.
+The admission webhooks need a serving certificate. `make deploy` gets it from
+[cert-manager](https://cert-manager.io), which must be installed first.
+`make deploy-openshift` gets it from the OpenShift service CA instead, so
+nothing extra is needed on OpenShift.
+
+`make build-installer IMG=…` writes the same as single files,
+`dist/install.yaml` and `dist/install-openshift.yaml`. The Secret still has to
+be created separately.
 
 The ONES SDK is a private module, so `make docker-build` forwards an SSH agent
 to the build. Without an agent, pass a key that can read the SDK repository:
@@ -216,12 +325,33 @@ make test                 # envtest suite, controllers run against an in-memory 
 make lint
 ```
 
+### Real ONES test
+
+`make test` runs against an in-memory ONES. `make test-ones` runs the same
+controllers against a real ONES and **changes it**: it creates a tenant
+`e2e-NNNN`, attaches a server, peers the tenant's VPC, checks ONES after
+each step, and deletes it all again (also when a step fails). It takes about
+ten minutes.
+
+```sh
+ONES_HOST=https://<ones-host> ONES_USERNAME=<user> ONES_PASSWORD=<password> ONES_INSECURE=true \
+ONES_TEST_FABRIC=<fabric> \
+ONES_TEST_SERVER=<a server not attached to any tenant> \
+ONES_TEST_PEER_VPC=<fabric>-Storage-VPC \
+make test-ones
+```
+
+Without `ONES_TEST_PEER_VPC` the peering steps are skipped.
+
 Layout:
 
 - `api/v1alpha1/`: CRD types
-- `internal/onesclient/`: the ONES SDK behind a small `API` interface, with config and login
-- `internal/controller/`: the Tenant, GPUAllocation and VPCPeering reconcilers, and `fake_ones_test.go`
-- `config/`: kustomize manifests, with samples in `config/samples/`
+- `internal/onesclient/`: the ONES SDK behind a small `API` interface, with config, login and the ONES monitor
+- `internal/onesclient/onesfake/`: the in-memory ONES used by the tests and the simulator
+- `internal/controller/`: the Tenant, GPUAllocation and VPCPeering reconcilers
+- `internal/webhook/v1alpha1/`: the admission checks
+- `test/ones/`: the real ONES test
+- `config/`: kustomize manifests, with samples in `config/samples/` and the OpenShift variant in `config/openshift/`
 
 ### Design notes
 

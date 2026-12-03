@@ -105,7 +105,16 @@ spec:
           requests:
             cpu: 10m
             memory: 64Mi
-        volumeMounts: []
-      volumes: []
+        # Optional CA and client certificate for ONES (ONES_CA_FILE,
+        # ONES_CLIENT_CERT_FILE, ONES_CLIENT_KEY_FILE point into it).
+        volumeMounts:
+        - name: ones-tls
+          mountPath: /etc/ones-tls
+          readOnly: true
+      volumes:
+      - name: ones-tls
+        secret:
+          secretName: ones-tls
+          optional: true
       serviceAccountName: controller-manager
       terminationGracePeriodSeconds: 10

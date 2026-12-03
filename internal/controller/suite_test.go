@@ -36,6 +36,7 @@ import (
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	onesv1alpha1 "github.com/aviznetworks/aviz-operator/api/v1alpha1"
+	"github.com/aviznetworks/aviz-operator/internal/onesclient/onesfake"
 	// +kubebuilder:scaffold:imports
 )
 
@@ -48,7 +49,7 @@ var (
 	testEnv   *envtest.Environment
 	cfg       *rest.Config
 	k8sClient client.Client
-	fakeAPI   *fakeONES
+	fakeAPI   *onesfake.Fake
 )
 
 func TestControllers(t *testing.T) {
@@ -90,7 +91,7 @@ var _ = BeforeSuite(func() {
 
 	By("starting the controllers against a fake ONES")
 	pollInterval, errorInterval, resyncInterval = 200*time.Millisecond, 200*time.Millisecond, 2*time.Second
-	fakeAPI = newFakeONES()
+	fakeAPI = onesfake.New()
 	mgr, err := ctrl.NewManager(cfg, ctrl.Options{
 		Scheme:  scheme.Scheme,
 		Metrics: metricsserver.Options{BindAddress: "0"},

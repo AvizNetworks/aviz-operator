@@ -20,6 +20,7 @@ import (
 	"crypto/tls"
 	"flag"
 	"os"
+	"time"
 
 	// Import all Kubernetes client auth plugins (e.g. Azure, GCP, OIDC, etc.)
 	// to ensure that exec-entrypoint and run can make use of them.
@@ -38,6 +39,8 @@ import (
 	onesv1alpha1 "github.com/aviznetworks/aviz-operator/api/v1alpha1"
 	"github.com/aviznetworks/aviz-operator/internal/controller"
 	"github.com/aviznetworks/aviz-operator/internal/onesclient"
+	"github.com/aviznetworks/aviz-operator/internal/onesclient/onesfake"
+	webhookv1alpha1 "github.com/aviznetworks/aviz-operator/internal/webhook/v1alpha1"
 	// +kubebuilder:scaffold:imports
 )
 
@@ -188,8 +191,22 @@ func main() {
 		setupLog.Error(err, "Invalid ONES connection settings")
 		os.Exit(1)
 	}
-	setupLog.Info("Using ONES Fabric Manager", "host", onesCfg.Host, "insecure", onesCfg.Insecure)
-	onesAPI := onesclient.New(onesCfg)
+	var onesAPI onesclient.API
+	if onesCfg.Simulator {
+		setupLog.Info("ONES_SIMULATOR is set: using an in-memory ONES; nothing reaches a real fabric")
+		onesAPI = onesfake.NewSimulator()
+	} else {
+		setupLog.Info("Using ONES Fabric Manager", "host", onesCfg.Host, "insecure", onesCfg.Insecure,
+			"caFile", onesCfg.CAFile, "clientCertificate", onesCfg.ClientCertFile != "")
+		if onesAPI, err = onesclient.New(onesCfg); err != nil {
+			setupLog.Error(err, "Invalid ONES TLS settings")
+			os.Exit(1)
+		}
+	}
+	if err := mgr.Add(&onesclient.Monitor{ONES: onesAPI, Interval: time.Minute}); err != nil {
+		setupLog.Error(err, "Failed to set up the ONES monitor")
+		os.Exit(1)
+	}
 
 	if err := (&controller.TenantReconciler{
 		Client: mgr.GetClient(),
@@ -214,6 +231,20 @@ func main() {
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "vpcpeering")
 		os.Exit(1)
+	}
+	// ENABLE_WEBHOOKS=false runs without the admission webhooks, for example
+	// with `make run`, which has no webhook certificate.
+	if os.Getenv("ENABLE_WEBHOOKS") != "false" {
+		for kind, setup := range map[string]func(ctrl.Manager) error{
+			"Tenant":        webhookv1alpha1.SetupTenantWebhookWithManager,
+			"GPUAllocation": webhookv1alpha1.SetupGPUAllocationWebhookWithManager,
+			"VPCPeering":    webhookv1alpha1.SetupVPCPeeringWebhookWithManager,
+		} {
+			if err := setup(mgr); err != nil {
+				setupLog.Error(err, "Failed to create webhook", "webhook", kind)
+				os.Exit(1)
+			}
+		}
 	}
 	// +kubebuilder:scaffold:builder
 

@@ -1,0 +1,42 @@
+# Input to `make bundle`: the operator for OLM. OLM issues the webhook serving
+# certificate itself and mounts it at /tmp/k8s-webhook-server/serving-certs, so
+# the cert-manager objects and the certificate volume from config/default are
+# left out. operator-sdk uses the webhook Service only to find the deployment
+# and port behind each webhook.
+resources:
+- bases/aviz-operator.clusterserviceversion.yaml
+- ../default
+- ../samples
+
+patches:
+- patch: |-
+    $patch: delete
+    apiVersion: cert-manager.io/v1
+    kind: Issuer
+    metadata:
+      name: aviz-operator-selfsigned-issuer
+      namespace: aviz-operator-system
+- patch: |-
+    $patch: delete
+    apiVersion: cert-manager.io/v1
+    kind: Certificate
+    metadata:
+      name: aviz-operator-serving-cert
+      namespace: aviz-operator-system
+- patch: |-
+    apiVersion: apps/v1
+    kind: Deployment
+    metadata:
+      name: aviz-operator-controller-manager
+      namespace: aviz-operator-system
+    spec:
+      template:
+        spec:
+          containers:
+          - name: manager
+            volumeMounts:
+            - mountPath: /tmp/k8s-webhook-server/serving-certs
+              $patch: delete
+          volumes:
+          - name: webhook-certs
+            $patch: delete

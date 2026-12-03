@@ -1,0 +1,82 @@
+name: Release
+
+# Pushing a tag vX.Y.Z publishes the operator image and its OLM bundle image
+# (IMAGE_REPO-bundle), and a GitHub release with the installers (install.yaml,
+# install-openshift.yaml) and the Helm chart.
+#
+# Needs the ONES_SDK_SSH_KEY secret. The image goes to IMAGE_REPO (a repository
+# variable, with the registry host, e.g. docker.io/avizdock/aviz-operator),
+# default ghcr.io/aviznetworks/aviz-operator. A registry other than ghcr.io
+# also needs the REGISTRY_USERNAME and REGISTRY_PASSWORD secrets.
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions: {}
+
+jobs:
+  release:
+    permissions:
+      contents: write
+      packages: write
+    name: Release
+    runs-on: ubuntu-latest
+    env:
+      IMAGE_REPO: ${{ vars.IMAGE_REPO || 'ghcr.io/aviznetworks/aviz-operator' }}
+    steps:
+      - name: Clone the code
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Setup Go
+        uses: actions/setup-go@4b73464bb391d4059bd26b0524d20df3927bd417 # v6.3.0
+        with:
+          go-version-file: go.mod
+
+      - name: Access the private ONES SDK
+        uses: ./.github/actions/ones-sdk
+        with:
+          ssh-key: ${{ secrets.ONES_SDK_SSH_KEY }}
+
+      - name: Run the tests
+        run: make test
+
+      - name: Log in to the registry
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REGISTRY_USERNAME: ${{ secrets.REGISTRY_USERNAME }}
+          REGISTRY_PASSWORD: ${{ secrets.REGISTRY_PASSWORD }}
+        run: |
+          registry="${IMAGE_REPO%%/*}"
+          if [ "$registry" = ghcr.io ]; then
+            echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          else
+            echo "$REGISTRY_PASSWORD" | docker login "$registry" -u "$REGISTRY_USERNAME" --password-stdin
+          fi
+
+      - name: Build and push the image
+        run: make docker-build docker-push IMG="$IMAGE_REPO:$GITHUB_REF_NAME"
+
+      - name: Build the installers
+        run: make build-installer IMG="$IMAGE_REPO:$GITHUB_REF_NAME"
+
+      - name: Package the Helm chart
+        run: |
+          make install-helm
+          sed -i "s|^    repository: .*|    repository: $IMAGE_REPO|" dist/chart/values.yaml
+          helm package dist/chart --version "${GITHUB_REF_NAME#v}" --app-version "$GITHUB_REF_NAME" -d dist
+
+      - name: Build and push the OLM bundle
+        run: |
+          make bundle IMG="$IMAGE_REPO:$GITHUB_REF_NAME" VERSION="${GITHUB_REF_NAME#v}"
+          make bundle-build bundle-push BUNDLE_IMG="$IMAGE_REPO-bundle:$GITHUB_REF_NAME"
+
+      - name: Create the GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --generate-notes \
+            dist/install.yaml dist/install-openshift.yaml dist/aviz-operator-*.tgz

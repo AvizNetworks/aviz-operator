@@ -23,6 +23,11 @@ jobs:
         with:
           go-version-file: go.mod
 
+      - name: Access the private ONES SDK
+        uses: ./.github/actions/ones-sdk
+        with:
+          ssh-key: ${{ secrets.ONES_SDK_SSH_KEY }}
+
       - name: Install the latest version of kind
         run: |
           curl -Lo ./kind https://kind.sigs.k8s.io/dl/latest/kind-linux-$(go env GOARCH)
