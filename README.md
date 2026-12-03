@@ -2,14 +2,14 @@
 
 A Kubernetes operator for **Aviz ONES AI** fabrics. You declare
 ONES tenants, GPU server allocations and VPC peerings as Kubernetes objects,
-and the operator creates, updates and deletes them in ONES Fabric Manager
+and the operator creates, updates and deletes them in ONES
 through the [ONES GFX Go SDK](https://github.com/AvizNetworks/ones-gfx-sdk).
 
-![A platform admin applies CRs to Kubernetes with kubectl or Helm; Kubernetes sends requests to aviz-operator, which pushes configs to your network through ONES Fabric Manager and reports status back](docs/images/aviz-operator-overview.png)
+![A platform admin applies CRs to Kubernetes with kubectl or Helm; Kubernetes sends requests to aviz-operator, which pushes configs to your network through ONES  and reports status back](docs/images/aviz-operator-overview.png)
 
-## Compatibility with ONES Fabric Manager
+## Compatibility with ONES 
 
-| Operator version | ONES Fabric Manager | Notes |
+| Operator version | ONES | Notes |
 |---|---|---|
 | v0.0.1 | 4.4 |
 
