@@ -33,7 +33,8 @@ LABEL name="aviz-operator" \
       release="1" \
       summary="Aviz network operator" \
       description="Manages ONES tenants, GPU allocations and VPC peerings from Kubernetes." \
-      maintainer="Aviz Networks"
+      maintainer="Aviz Networks" \
+      org.opencontainers.image.licenses="Apache-2.0"
 WORKDIR /
 # ubi-micro has no CA bundle; Red Hat's, from ubi-minimal, lets the operator
 # verify a ONES certificate issued by a public or company CA.
