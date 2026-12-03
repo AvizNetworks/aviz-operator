@@ -317,8 +317,12 @@ generates and validates the bundle locally, in `bundle/`.
 
 To publish a release, push a tag: `git tag vX.Y.Z && git push origin vX.Y.Z`.
 The release workflow pushes the image to `ghcr.io/aviznetworks/aviz-operator`
-unless the repository variable `IMAGE_REPO` names another one (see
-`.github/workflows/release.yml`).
+unless the repository variable `IMAGE_REPO` names another one. For Red Hat's
+hosted registry, `IMAGE_REPO` is the component's
+`quay.io/redhat-isv-containers/<component id>` and `PUBLISHED_IMAGE_REPO` is
+`registry.connect.redhat.com/<company>/<image>`, which the bundle, installers
+and chart name; the release also carries the bundle files Red Hat certifies
+(see `.github/workflows/release.yml`).
 
 ## Deploy
 

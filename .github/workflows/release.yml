@@ -1,13 +1,20 @@
 name: Release
 
-# Pushing a tag vX.Y.Z publishes the operator image and its OLM bundle image
-# (IMAGE_REPO-bundle), and a GitHub release with the installers (install.yaml,
-# install-openshift.yaml) and the Helm chart.
+# Pushing a tag vX.Y.Z publishes the operator image and its OLM bundle image,
+# and a GitHub release with the installers (install.yaml,
+# install-openshift.yaml), the Helm chart and the bundle files.
 #
-# The image goes to IMAGE_REPO (a repository
-# variable, with the registry host, e.g. docker.io/avizdock/aviz-operator),
-# default ghcr.io/aviznetworks/aviz-operator. A registry other than ghcr.io
-# also needs the REGISTRY_USERNAME and REGISTRY_PASSWORD secrets.
+# Repository variables, each with the registry host:
+# - IMAGE_REPO: where the image is pushed, default
+#   ghcr.io/aviznetworks/aviz-operator. A registry other than ghcr.io also
+#   needs the REGISTRY_USERNAME and REGISTRY_PASSWORD secrets.
+# - PUBLISHED_IMAGE_REPO: where users pull the image from, if not IMAGE_REPO.
+#   The bundle, installers and chart name it. For Red Hat's hosted registry,
+#   IMAGE_REPO is quay.io/redhat-isv-containers/<component id> and
+#   PUBLISHED_IMAGE_REPO is registry.connect.redhat.com/<company>/<image>.
+# - BUNDLE_REPO: where the bundle image is pushed, default IMAGE_REPO-bundle.
+#   Red Hat's hosted registry has no repository for it; Red Hat takes the
+#   bundle files (bundle-vX.Y.Z.tar.gz on the release) instead.
 
 on:
   push:
@@ -25,6 +32,10 @@ jobs:
     runs-on: ubuntu-latest
     env:
       IMAGE_REPO: ${{ vars.IMAGE_REPO || 'ghcr.io/aviznetworks/aviz-operator' }}
+      PUBLISHED_IMAGE_REPO: ${{ vars.PUBLISHED_IMAGE_REPO || vars.IMAGE_REPO || 'ghcr.io/aviznetworks/aviz-operator' }}
+      BUNDLE_REPO: ${{ vars.BUNDLE_REPO || format('{0}-bundle', vars.IMAGE_REPO || 'ghcr.io/aviznetworks/aviz-operator') }}
+      # One image manifest, without the build attestations GHCR refused.
+      BUILDX_NO_DEFAULT_ATTESTATIONS: "1"
     steps:
       - name: Clone the code
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
@@ -39,16 +50,15 @@ jobs:
       - name: Run the tests
         run: make test
 
-      - name: Log in to the registry
+      - name: Log in to the registries
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           REGISTRY_USERNAME: ${{ secrets.REGISTRY_USERNAME }}
           REGISTRY_PASSWORD: ${{ secrets.REGISTRY_PASSWORD }}
         run: |
+          echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           registry="${IMAGE_REPO%%/*}"
-          if [ "$registry" = ghcr.io ]; then
-            echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
-          else
+          if [ "$registry" != ghcr.io ]; then
             echo "$REGISTRY_PASSWORD" | docker login "$registry" -u "$REGISTRY_USERNAME" --password-stdin
           fi
 
@@ -56,22 +66,29 @@ jobs:
         run: make docker-build docker-push IMG="$IMAGE_REPO:$GITHUB_REF_NAME" VERSION="${GITHUB_REF_NAME#v}"
 
       - name: Build the installers
-        run: make build-installer IMG="$IMAGE_REPO:$GITHUB_REF_NAME"
+        run: make build-installer IMG="$PUBLISHED_IMAGE_REPO:$GITHUB_REF_NAME"
 
       - name: Package the Helm chart
         run: |
           make install-helm
-          sed -i "s|^    repository: .*|    repository: $IMAGE_REPO|" dist/chart/values.yaml
+          sed -i "s|^    repository: .*|    repository: $PUBLISHED_IMAGE_REPO|" dist/chart/values.yaml
           helm package dist/chart --version "${GITHUB_REF_NAME#v}" --app-version "$GITHUB_REF_NAME" -d dist
 
       - name: Build and push the OLM bundle
         run: |
-          make bundle IMG="$IMAGE_REPO:$GITHUB_REF_NAME" VERSION="${GITHUB_REF_NAME#v}"
-          make bundle-build bundle-push BUNDLE_IMG="$IMAGE_REPO-bundle:$GITHUB_REF_NAME"
+          # The bundle names the image by digest, which is the same wherever
+          # the image is published, so it can name the registry users pull from.
+          make bundle IMG="$IMAGE_REPO:$GITHUB_REF_NAME" VERSION="${GITHUB_REF_NAME#v}" USE_IMAGE_DIGESTS=true
+          if [ "$PUBLISHED_IMAGE_REPO" != "$IMAGE_REPO" ]; then
+            grep -rl "$IMAGE_REPO@" bundle | xargs sed -i "s|$IMAGE_REPO@|$PUBLISHED_IMAGE_REPO@|g"
+            bin/operator-sdk bundle validate ./bundle --select-optional suite=operatorframework
+          fi
+          make bundle-build bundle-push BUNDLE_IMG="$BUNDLE_REPO:$GITHUB_REF_NAME"
+          tar -czf "dist/bundle-$GITHUB_REF_NAME.tar.gz" bundle bundle.Dockerfile
 
       - name: Create the GitHub release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           gh release create "$GITHUB_REF_NAME" --generate-notes \
-            dist/install.yaml dist/install-openshift.yaml dist/aviz-operator-*.tgz
+            dist/install.yaml dist/install-openshift.yaml dist/aviz-operator-*.tgz dist/bundle-*.tar.gz
