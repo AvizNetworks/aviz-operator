@@ -67,6 +67,9 @@ func newSession(root, username, password string, client *http.Client) *session {
 		renewing: make(chan struct{}, 1)}
 }
 
+// mePath returns the logged-in user: a cheap read that needs a valid token.
+const mePath = "/api/user/me"
+
 func (s *session) current() string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -120,6 +123,28 @@ func (s *session) renew(ctx context.Context, old string, login bool) error {
 		}
 	}
 	return s.login(ctx)
+}
+
+// accepted reports whether ONES accepts token, by reading the operator's own
+// user (GET /api/user/me): ONES answers 401 or 403 for a token it rejects.
+func (s *session) accepted(ctx context.Context, token string) (bool, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.root+mePath, http.NoBody)
+	if err != nil {
+		return false, err
+	}
+	req.Header.Set("authorization", token)
+	resp, err := s.http.Do(req)
+	if err != nil {
+		return false, err
+	}
+	_ = resp.Body.Close()
+	switch resp.StatusCode {
+	case http.StatusOK:
+		return true, nil
+	case http.StatusUnauthorized, http.StatusForbidden:
+		return false, nil
+	}
+	return false, fmt.Errorf("GET %s: HTTP %d", mePath, resp.StatusCode)
 }
 
 func (s *session) Close() error { return nil }

@@ -207,10 +207,19 @@ func (o *Client) call(fn func(*ones.Client) error) error {
 	return fn(o.c)
 }
 
-// Ping renews the session, logging in if needed: it succeeds when the ONES
-// gateway answers and accepts the operator's credentials.
+// Ping succeeds when the ONES gateway answers and accepts the operator's
+// session. It logs in or renews the token only when that is due, or when ONES
+// rejects it, so that a valid token is not replaced every minute.
 func (o *Client) Ping(ctx context.Context) error {
-	return o.session.renew(ctx, o.session.current(), false)
+	tok := o.session.current()
+	if o.session.NeedsProactiveRefresh() {
+		return o.session.renew(ctx, tok, false)
+	}
+	accepted, err := o.session.accepted(ctx, tok)
+	if err != nil || accepted {
+		return err
+	}
+	return o.session.renew(ctx, tok, true)
 }
 
 // GetTenant returns nil, nil when the tenant does not exist.
