@@ -21,7 +21,6 @@ import (
 	"fmt"
 
 	"k8s.io/apimachinery/pkg/api/equality"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
@@ -72,10 +71,30 @@ func (v *GPUAllocationValidator) ValidateDelete(context.Context, *onesv1alpha1.G
 }
 
 func (v *GPUAllocationValidator) validate(ctx context.Context, a *onesv1alpha1.GPUAllocation) (admission.Warnings, error) {
-	fabric, tenant, err := v.target(ctx, a)
-	if err != nil {
+	// One List rather than a Get per allocation, so that the check stays well
+	// inside the webhook timeout with many allocations.
+	var tenants onesv1alpha1.TenantList
+	if err := v.Client.List(ctx, &tenants); err != nil {
 		return nil, err
 	}
+	byKey := make(map[client.ObjectKey]*onesv1alpha1.Tenant, len(tenants.Items))
+	for i := range tenants.Items {
+		byKey[client.ObjectKeyFromObject(&tenants.Items[i])] = &tenants.Items[i]
+	}
+	// target returns the fabric and ONES tenant an allocation applies to: the
+	// ones recorded in its status once it has attached anything, otherwise its
+	// Tenant's. Both are empty when the Tenant does not exist.
+	target := func(o *onesv1alpha1.GPUAllocation) (string, string) {
+		if o.Status.Fabric != "" {
+			return o.Status.Fabric, o.Status.TenantName
+		}
+		if t, ok := byKey[client.ObjectKey{Namespace: o.Namespace, Name: o.Spec.TenantRef}]; ok {
+			return t.Spec.Fabric, t.ONESName()
+		}
+		return "", ""
+	}
+
+	fabric, tenant := target(a)
 	if fabric == "" {
 		return admission.Warnings{fmt.Sprintf(
 			"Tenant %q not found in namespace %q; servers are attached once it exists", a.Spec.TenantRef, a.Namespace)}, nil
@@ -89,10 +108,7 @@ func (v *GPUAllocationValidator) validate(ctx context.Context, a *onesv1alpha1.G
 		if sameObject(o, a) || !o.DeletionTimestamp.IsZero() {
 			continue
 		}
-		oFabric, oTenant, err := v.target(ctx, o)
-		if err != nil {
-			return nil, err
-		}
+		oFabric, oTenant := target(o)
 		if oFabric != fabric {
 			continue
 		}
@@ -108,22 +124,4 @@ func (v *GPUAllocationValidator) validate(ctx context.Context, a *onesv1alpha1.G
 		}
 	}
 	return nil, nil
-}
-
-// target returns the fabric and ONES tenant an allocation applies to: the
-// ones recorded in its status once it has attached anything, otherwise its
-// Tenant's. Both are empty when the Tenant does not exist.
-func (v *GPUAllocationValidator) target(ctx context.Context, a *onesv1alpha1.GPUAllocation) (string, string, error) {
-	if a.Status.Fabric != "" {
-		return a.Status.Fabric, a.Status.TenantName, nil
-	}
-	var t onesv1alpha1.Tenant
-	err := v.Client.Get(ctx, client.ObjectKey{Namespace: a.Namespace, Name: a.Spec.TenantRef}, &t)
-	if apierrors.IsNotFound(err) {
-		return "", "", nil
-	}
-	if err != nil {
-		return "", "", err
-	}
-	return t.Spec.Fabric, t.ONESName(), nil
 }
