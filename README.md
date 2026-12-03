@@ -184,15 +184,16 @@ change:
 - a Tenant without `maxGpusAllowed`, which ONES requires;
 - a Tenant for a ONES tenant (fabric and name) that another Tenant in the
   cluster already manages, since deleting either would delete it;
-- a VPCPeering naming a VPC ONES would refuse: each VPC must be the fabric's
-  storage VPC (`<fabric>-Storage-VPC`) or a tenant VPC
-  (`<tenant>-<fabric>-north-south`);
 - a VPCPeering whose ONES peering, by name or by VPC pair, another VPCPeering
   already manages;
 - a GPUAllocation server that another GPUAllocation on the same fabric
   already lists. Two allocations may share a server only for different
   tenants, both with `shared: true`, and without a GPU in common.
 
+It warns, without rejecting, about a VPCPeering VPC not named like the
+fabric's storage VPC (`<fabric>-Storage-VPC`) or a tenant VPC
+(`<tenant>-<fabric>-north-south`): ONES names are usually so, but the storage
+VPC is whatever `defaultStorageName` in `GET /fabrics` reports.
 A GPUAllocation whose Tenant does not exist yet is accepted with a warning.
 Deletions and metadata updates are never checked, so cleanup cannot be
 blocked. The CRDs also reject a VPCPeering with `vpc` equal to `peerVpc`.

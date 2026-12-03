@@ -50,12 +50,13 @@ var _ = Describe("VPCPeering Webhook", func() {
 		Expect(validator.ValidateCreate(ctx, peering("default", "t1-storage-b", "fab5", "t1-fab5-north-south", "fab5-Storage-VPC"))).To(BeNil())
 	})
 
-	It("rejects VPC names ONES would refuse", func() {
+	It("warns about, but accepts, VPC names unlike a storage or tenant VPC", func() {
 		for _, peer := range []string{"fab4-Storage", "storage", "t1-fab5-north-south", "thirteen-char-fab4-north-south"} {
-			Expect(validator.ValidateCreate(ctx, peering("default", "bad-name", "fab4", "t9-fab4-north-south", peer))).Error().
-				To(MatchError(ContainSubstring("must be the fabric's storage VPC")), peer)
+			warnings, err := validator.ValidateCreate(ctx, peering("default", "odd-name", "fab4", "t9-fab4-north-south", peer))
+			Expect(err).NotTo(HaveOccurred(), peer)
+			Expect(warnings).To(ConsistOf(ContainSubstring("is not named like the fabric's storage VPC")), peer)
 		}
-		Expect(validator.ValidateCreate(ctx, peering("default", "tenant-pair", "fab4", "t8-fab4-north-south", "t9_b-fab4-north-south"))).To(BeNil())
+		Expect(validator.ValidateCreate(ctx, peering("default", "tenant-pair", "fab4", "t8-fab4-north-south", "t9_b-fab4-north-south"))).To(BeEmpty())
 	})
 
 	It("rejects peering a VPC with itself", func() {

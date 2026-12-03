@@ -37,19 +37,21 @@ func SetupVPCPeeringWebhookWithManager(mgr ctrl.Manager) error {
 
 // +kubebuilder:webhook:path=/validate-ones-aviznetworks-com-v1alpha1-vpcpeering,mutating=false,failurePolicy=fail,sideEffects=None,groups=ones.aviznetworks.com,resources=vpcpeerings,verbs=create,versions=v1alpha1,name=vvpcpeering-v1alpha1.kb.io,admissionReviewVersions=v1
 
-// VPCPeeringValidator rejects a VPCPeering that names a VPC ONES would refuse,
-// and one whose ONES peering, by name or by VPC pair, another VPCPeering in
-// the cluster already manages.
+// VPCPeeringValidator rejects a VPCPeering whose ONES peering, by name or by
+// VPC pair, another VPCPeering in the cluster already manages. It warns about
+// a VPC not named like a storage or tenant VPC: ONES names are usually so, but
+// the storage VPC is whatever the fabric reports, so such a name may be valid.
 type VPCPeeringValidator struct {
 	Client client.Reader
 }
 
 // ValidateCreate implements admission.Validator.
 func (v *VPCPeeringValidator) ValidateCreate(ctx context.Context, p *onesv1alpha1.VPCPeering) (admission.Warnings, error) {
+	var warnings admission.Warnings
 	for _, vpc := range []string{p.Spec.VPC, p.Spec.PeerVPC} {
 		if !onesVPCName(p.Spec.Fabric, vpc) {
-			return nil, fmt.Errorf("VPC %q must be the fabric's storage VPC %q or a tenant VPC "+
-				"\"<tenant>-%s-north-south\"", vpc, p.Spec.Fabric+"-Storage-VPC", p.Spec.Fabric)
+			warnings = append(warnings, fmt.Sprintf("VPC %q is not named like the fabric's storage VPC %q or a tenant VPC "+
+				"\"<tenant>-%s-north-south\"; check that ONES has it", vpc, p.Spec.Fabric+"-Storage-VPC", p.Spec.Fabric))
 		}
 	}
 	var list onesv1alpha1.VPCPeeringList
@@ -71,11 +73,11 @@ func (v *VPCPeeringValidator) ValidateCreate(ctx context.Context, p *onesv1alpha
 				p.Spec.VPC, p.Spec.PeerVPC, p.Spec.Fabric, o.Namespace, o.Name)
 		}
 	}
-	return nil, nil
+	return warnings, nil
 }
 
-// onesVPCName reports whether ONES accepts vpc on fabric: the fabric's storage
-// VPC, or a tenant's VPC.
+// onesVPCName reports whether vpc is named like the fabric's storage VPC or a
+// tenant's VPC.
 func onesVPCName(fabric, vpc string) bool {
 	if vpc == fabric+"-Storage-VPC" {
 		return true

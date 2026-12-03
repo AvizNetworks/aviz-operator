@@ -8,5 +8,5 @@ metadata:
 spec:
   fabric: Fab101
   vpc: tenant1-Fab101-north-south
-  peerVpc: Fab101-Storage
+  peerVpc: Fab101-Storage-VPC
   deletionPolicy: Delete
