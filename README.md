@@ -9,9 +9,9 @@ through the [ONES GFX Go SDK](https://github.com/AvizNetworks/ones-gfx-sdk).
 
 ## Compatibility with ONES 
 
-| Operator version | ONES | Notes |
+| Operator version | ONES
 |---|---|---|
-| v0.1.0 | 4.4 |
+| v0.1.0 | 4.4 | 
 
 
 ## Architecture
@@ -398,6 +398,13 @@ Layout:
 - Creates send an idempotency key derived from the object UID. Before each
   attach, the operator records the server in status, so a call that times out
   after ONES completed it is still recognised as the operator's own work.
+
+## Features 
+
+- Managing ONES via CRDs
+- Tenant management
+- GPU Allocations
+- VPC peering to Storage 
 
 ## License
 
