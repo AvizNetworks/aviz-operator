@@ -39,7 +39,11 @@ func SetupGPUAllocationWebhookWithManager(mgr ctrl.Manager) error {
 		Complete()
 }
 
-// +kubebuilder:webhook:path=/validate-ones-aviznetworks-com-v1alpha1-gpuallocation,mutating=false,failurePolicy=fail,sideEffects=None,groups=ones.aviznetworks.com,resources=gpuallocations,verbs=create;update,versions=v1alpha1,name=vgpuallocation-v1alpha1.kb.io,admissionReviewVersions=v1
+// Creates fail when the webhook cannot be reached; updates go through, so an
+// unreachable webhook never blocks removing a finalizer. The controller checks
+// for conflicts again before it attaches anything.
+// +kubebuilder:webhook:path=/validate-ones-aviznetworks-com-v1alpha1-gpuallocation,mutating=false,failurePolicy=fail,sideEffects=None,groups=ones.aviznetworks.com,resources=gpuallocations,verbs=create,versions=v1alpha1,name=vgpuallocation-v1alpha1.kb.io,admissionReviewVersions=v1
+// +kubebuilder:webhook:path=/validate-ones-aviznetworks-com-v1alpha1-gpuallocation,mutating=false,failurePolicy=ignore,sideEffects=None,groups=ones.aviznetworks.com,resources=gpuallocations,verbs=update,versions=v1alpha1,name=vgpuallocation-update-v1alpha1.kb.io,admissionReviewVersions=v1
 
 // GPUAllocationValidator rejects a server that another GPUAllocation on the
 // same fabric already lists, since the two would attach and detach it against

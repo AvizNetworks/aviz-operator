@@ -15,6 +15,25 @@ webhooks:
       name: {{ include "aviz-operator.resourceName" (dict "suffix" "webhook-service" "context" $) }}
       namespace: {{ .Release.Namespace }}
       path: /validate-ones-aviznetworks-com-v1alpha1-gpuallocation
+  failurePolicy: Ignore
+  name: vgpuallocation-update-v1alpha1.kb.io
+  rules:
+  - apiGroups:
+    - ones.aviznetworks.com
+    apiVersions:
+    - v1alpha1
+    operations:
+    - UPDATE
+    resources:
+    - gpuallocations
+  sideEffects: None
+- admissionReviewVersions:
+  - v1
+  clientConfig:
+    service:
+      name: {{ include "aviz-operator.resourceName" (dict "suffix" "webhook-service" "context" $) }}
+      namespace: {{ .Release.Namespace }}
+      path: /validate-ones-aviznetworks-com-v1alpha1-gpuallocation
   failurePolicy: Fail
   name: vgpuallocation-v1alpha1.kb.io
   rules:
@@ -24,7 +43,6 @@ webhooks:
     - v1alpha1
     operations:
     - CREATE
-    - UPDATE
     resources:
     - gpuallocations
   sideEffects: None
