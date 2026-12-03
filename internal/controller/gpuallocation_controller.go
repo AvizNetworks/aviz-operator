@@ -158,12 +158,15 @@ func (r *GPUAllocationReconciler) apply(ctx context.Context, alloc *onesv1alpha1
 				continue
 			}
 			log.Info("unmapping GPUs", "server", a.Name, "gpus", drop)
-			if err := r.modifyGPUs(ctx, fabric, tname, a.ScaleUnitIndex, a.Name, drop, ones.GpuActionDelete); unmapFailed(err) {
-				return fmt.Errorf("unmap GPUs %v on %s: %w", drop, a.Name, err)
+			done, err := r.unmapGPUs(ctx, fabric, tname, a.ScaleUnitIndex, a.Name, drop)
+			a.GPUs = without(a.GPUs, done)
+			if len(done) > 0 {
+				if err := r.Status().Update(ctx, alloc); err != nil {
+					return err
+				}
 			}
-			a.GPUs = without(a.GPUs, drop)
-			if err := r.Status().Update(ctx, alloc); err != nil {
-				return err
+			if err != nil {
+				return fmt.Errorf("unmap GPUs %v on %s: %w", without(drop, done), a.Name, err)
 			}
 		}
 	}
@@ -269,11 +272,31 @@ func (r *GPUAllocationReconciler) reconcileDelete(ctx context.Context, alloc *on
 	return ctrl.Result{}, r.Update(ctx, alloc)
 }
 
-// unmapFailed reports whether unmapping GPUs failed. ONES answers 409 for GPUs
-// no longer mapped to the tenant, as on a retry after an unmap whose status
-// update failed: they are already unmapped.
-func unmapFailed(err error) bool {
-	return err != nil && !onesclient.IsNotFound(err) && !onesclient.IsConflict(err)
+// unmapGPUs unmaps gpus on server and returns those no longer mapped to the
+// tenant, with the error that stopped it. ONES refuses the whole request when
+// any GPU in it is not mapped (as on a retry after an unmap whose status update
+// failed), so on that answer it unmaps them one at a time; for a single GPU
+// that answer means it is already unmapped.
+func (r *GPUAllocationReconciler) unmapGPUs(ctx context.Context, fabric, tenant, suIndex, server string, gpus []string) ([]string, error) {
+	gone := func(err error) bool {
+		return err == nil || onesclient.IsNotFound(err) || (len(gpus) == 1 && onesclient.IsNotAllocated(err))
+	}
+	err := r.modifyGPUs(ctx, fabric, tenant, suIndex, server, gpus, ones.GpuActionDelete)
+	if gone(err) {
+		return gpus, nil
+	}
+	if !onesclient.IsNotAllocated(err) {
+		return nil, err
+	}
+	var done []string
+	for _, g := range gpus {
+		err := r.modifyGPUs(ctx, fabric, tenant, suIndex, server, []string{g}, ones.GpuActionDelete)
+		if err != nil && !onesclient.IsNotFound(err) && !onesclient.IsNotAllocated(err) {
+			return done, err
+		}
+		done = append(done, g)
+	}
+	return done, nil
 }
 
 func (r *GPUAllocationReconciler) modifyGPUs(ctx context.Context, fabric, tenant, suIndex, server string, gpus []string, action ones.GpuAction) error {

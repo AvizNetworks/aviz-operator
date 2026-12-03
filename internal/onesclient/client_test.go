@@ -27,6 +27,7 @@ import (
 	"time"
 
 	"github.com/aviznetworks/ones-gfx-sdk/ones-gfx-sdk-go/ones"
+	ones_gfx "github.com/aviznetworks/ones-gfx-sdk/ones-gfx-sdk-go/ones_gfx"
 )
 
 // newTestClient returns a Client for a test server with a self-signed
@@ -198,5 +199,19 @@ func TestLogsInAgainWhenARefreshedTokenIsRejected(t *testing.T) {
 	}
 	if got := logins.Load(); got != 1 {
 		t.Errorf("logins = %d, want 1 (after the refreshed token was rejected)", got)
+	}
+}
+
+// TestIsNotAllocated checks that only ONES's "not currently allocated" 409
+// counts as a GPU already unmapped, not another conflict such as a busy fabric.
+func TestIsNotAllocated(t *testing.T) {
+	conflict := func(msg string) error {
+		return &ones.ConflictError{APIError: ones_gfx.APIError{StatusCode: 409, Message: msg}}
+	}
+	if !IsNotAllocated(conflict("One or more GPUs are not currently allocated to this tenant.")) {
+		t.Error("not-allocated 409 not recognised")
+	}
+	if IsNotAllocated(conflict("fabric is busy")) {
+		t.Error("another 409 taken for not allocated")
 	}
 }

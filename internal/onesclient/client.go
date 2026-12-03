@@ -399,6 +399,13 @@ func IsConflict(err error) bool {
 	return errors.As(err, &c)
 }
 
+// IsNotAllocated reports ONES's 409 for an unmap naming a GPU the tenant does
+// not hold ("One or more GPUs are not currently allocated to this tenant"),
+// as opposed to another conflict such as a busy fabric.
+func IsNotAllocated(err error) bool {
+	return IsConflict(err) && strings.Contains(err.Error(), "not currently allocated")
+}
+
 // IsPermanent reports whether retrying the same request cannot succeed:
 // a client-side validation failure or a ONES 400.
 func IsPermanent(err error) bool {
