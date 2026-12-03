@@ -42,22 +42,29 @@ const tenantNamePattern = `[A-Za-z][A-Za-z0-9_-]{0,11}`
 
 var onesTenantName = regexp.MustCompile("^" + tenantNamePattern + "$")
 
+// adoptAnnotation, set to "true", makes the operator manage an existing ONES
+// object instead of creating one (the controller's annotation of that name).
+const adoptAnnotation = "ones.aviznetworks.com/adopt"
+
 // TenantValidator rejects a Tenant whose name or missing GPU quota ONES would
-// refuse, and one for a
-// ONES tenant that another Tenant in the cluster already manages: both would
-// act on the same ONES tenant, and deleting either would delete it.
+// refuse when creating it (an adopted tenant already exists, so neither is
+// checked), and one for a ONES tenant that another Tenant in the cluster
+// already manages: both would act on the same ONES tenant, and deleting either
+// would delete it.
 type TenantValidator struct {
 	Client client.Reader
 }
 
 // ValidateCreate implements admission.Validator.
 func (v *TenantValidator) ValidateCreate(ctx context.Context, t *onesv1alpha1.Tenant) (admission.Warnings, error) {
-	if !onesTenantName.MatchString(t.ONESName()) {
-		return nil, fmt.Errorf("ONES tenant name %q must start with a letter, have at most 12 characters, "+
-			"and contain only letters, digits, hyphens and underscores; set spec.tenantName to use another name", t.ONESName())
-	}
-	if t.Spec.MaxGpusAllowed == nil {
-		return nil, fmt.Errorf("spec.maxGpusAllowed is required by ONES: set a GPU quota, or -1 for no cap")
+	if t.Annotations[adoptAnnotation] != "true" {
+		if !onesTenantName.MatchString(t.ONESName()) {
+			return nil, fmt.Errorf("ONES tenant name %q must start with a letter, have at most 12 characters, "+
+				"and contain only letters, digits, hyphens and underscores; set spec.tenantName to use another name", t.ONESName())
+		}
+		if t.Spec.MaxGpusAllowed == nil {
+			return nil, fmt.Errorf("spec.maxGpusAllowed is required by ONES: set a GPU quota, or -1 for no cap")
+		}
 	}
 	var list onesv1alpha1.TenantList
 	if err := v.Client.List(ctx, &list); err != nil {

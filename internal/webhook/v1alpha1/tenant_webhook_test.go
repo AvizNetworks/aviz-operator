@@ -84,6 +84,15 @@ var _ = Describe("Tenant Webhook", func() {
 		Expect(validator.ValidateCreate(ctx, t)).Error().To(MatchError(ContainSubstring("maxGpusAllowed is required")))
 	})
 
+	It("checks neither name nor quota for a Tenant that adopts an existing ONES tenant", func() {
+		t := tenant("default", "adopted", "fab1")
+		t.Spec.TenantName, t.Spec.MaxGpusAllowed = "research-team-a", nil
+		Expect(validator.ValidateCreate(ctx, t)).Error().To(HaveOccurred())
+
+		t.Annotations = map[string]string{adoptAnnotation: "true"}
+		Expect(validator.ValidateCreate(ctx, t)).To(BeNil())
+	})
+
 	It("allows the same tenant name on another fabric", func() {
 		Expect(k8sClient.Create(ctx, tenant("default", "green", "fab1"))).To(Succeed())
 		Expect(validator.ValidateCreate(ctx, tenant(otherNamespace, "green", "fab2"))).To(BeNil())

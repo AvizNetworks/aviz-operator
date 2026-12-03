@@ -181,7 +181,8 @@ change:
 - a Tenant whose ONES name (`spec.tenantName`, or the object name) ONES would
   refuse: it must start with a letter, have at most 12 characters, and contain
   only letters, digits, `-` and `_`;
-- a Tenant without `maxGpusAllowed`, which ONES requires;
+- a Tenant without `maxGpusAllowed`, which ONES requires (neither this nor
+  the name rule applies to a Tenant that adopts an existing ONES tenant);
 - a Tenant for a ONES tenant (fabric and name) that another Tenant in the
   cluster already manages, since deleting either would delete it;
 - a VPCPeering whose ONES peering, by name or by VPC pair, another VPCPeering
