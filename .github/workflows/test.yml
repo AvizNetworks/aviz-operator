@@ -23,11 +23,6 @@ jobs:
         with:
           go-version-file: go.mod
 
-      - name: Access the private ONES SDK
-        uses: ./.github/actions/ones-sdk
-        with:
-          ssh-key: ${{ secrets.ONES_SDK_SSH_KEY }}
-
       - name: Running Tests
         run: |
           go mod tidy

@@ -4,7 +4,7 @@ name: Release
 # (IMAGE_REPO-bundle), and a GitHub release with the installers (install.yaml,
 # install-openshift.yaml) and the Helm chart.
 #
-# Needs the ONES_SDK_SSH_KEY secret. The image goes to IMAGE_REPO (a repository
+# The image goes to IMAGE_REPO (a repository
 # variable, with the registry host, e.g. docker.io/avizdock/aviz-operator),
 # default ghcr.io/aviznetworks/aviz-operator. A registry other than ghcr.io
 # also needs the REGISTRY_USERNAME and REGISTRY_PASSWORD secrets.
@@ -35,11 +35,6 @@ jobs:
         uses: actions/setup-go@4b73464bb391d4059bd26b0524d20df3927bd417 # v6.3.0
         with:
           go-version-file: go.mod
-
-      - name: Access the private ONES SDK
-        uses: ./.github/actions/ones-sdk
-        with:
-          ssh-key: ${{ secrets.ONES_SDK_SSH_KEY }}
 
       - name: Run the tests
         run: make test

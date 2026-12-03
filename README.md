@@ -277,15 +277,14 @@ OLM provides the webhook certificate itself. `make bundle IMG=… VERSION=…`
 generates and validates the bundle locally, in `bundle/`.
 
 To publish a release, push a tag: `git tag vX.Y.Z && git push origin vX.Y.Z`.
-The release workflow needs the `ONES_SDK_SSH_KEY` secret, a key that can read
-the ONES SDK repository, which the other workflows need as well. It pushes the
-image to `ghcr.io/aviznetworks/aviz-operator` unless the repository variable
-`IMAGE_REPO` names another one (see `.github/workflows/release.yml`).
+The release workflow pushes the image to `ghcr.io/aviznetworks/aviz-operator`
+unless the repository variable `IMAGE_REPO` names another one (see
+`.github/workflows/release.yml`).
 
 ## Deploy
 
 ```sh
-make docker-build docker-push IMG=<registry>/aviz-operator:<tag>   # needs SSH access to the ONES SDK, see below
+make docker-build docker-push IMG=<registry>/aviz-operator:<tag>
 make install                                     # CRDs
 kubectl create namespace aviz-operator-system
 kubectl -n aviz-operator-system create secret generic ones-credentials \
@@ -305,10 +304,6 @@ nothing extra is needed on OpenShift.
 `make build-installer IMG=…` writes the same as single files,
 `dist/install.yaml` and `dist/install-openshift.yaml`. The Secret still has to
 be created separately.
-
-The ONES SDK is a private module, so `make docker-build` forwards an SSH agent
-to the build. Without an agent, pass a key that can read the SDK repository:
-`make docker-build IMG=… DOCKER_SSH=default=$HOME/.ssh/id_ed25519`.
 
 To run locally against your current kubeconfig:
 
