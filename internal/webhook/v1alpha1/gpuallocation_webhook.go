@@ -19,7 +19,6 @@ package v1alpha1
 import (
 	"context"
 	"fmt"
-	"slices"
 
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -102,7 +101,7 @@ func (v *GPUAllocationValidator) validate(ctx context.Context, a *onesv1alpha1.G
 				if s.Name != other.Name {
 					continue
 				}
-				if why := serverConflict(s, other, tenant == oTenant); why != "" {
+				if why := s.ConflictWith(other, tenant == oTenant); why != "" {
 					return nil, fmt.Errorf("server %q is already in GPUAllocation %s/%s %s", s.Name, o.Namespace, o.Name, why)
 				}
 			}
@@ -127,25 +126,4 @@ func (v *GPUAllocationValidator) target(ctx context.Context, a *onesv1alpha1.GPU
 		return "", "", err
 	}
 	return t.Spec.Fabric, t.ONESName(), nil
-}
-
-// serverConflict says why two allocations cannot both list a server, or ""
-// when they can.
-func serverConflict(s, o onesv1alpha1.GPUServer, sameTenant bool) string {
-	switch {
-	case sameTenant:
-		return "for the same tenant"
-	case s.Shared == nil || !*s.Shared || o.Shared == nil || !*o.Shared:
-		return "for another tenant; set shared: true in both to share it"
-	}
-	var common []string
-	for _, g := range s.GPUs {
-		if slices.Contains(o.GPUs, g) {
-			common = append(common, g)
-		}
-	}
-	if len(common) > 0 {
-		return fmt.Sprintf("with GPUs %v for another tenant", common)
-	}
-	return ""
 }

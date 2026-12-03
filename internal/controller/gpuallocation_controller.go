@@ -103,6 +103,12 @@ func (r *GPUAllocationReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 		}
 	}
 
+	if msg, err := r.conflict(ctx, alloc, fabric, tname); err != nil {
+		return ctrl.Result{}, err
+	} else if msg != "" {
+		return r.wait(ctx, alloc, reasonServerConflict, msg)
+	}
+
 	remote, err := r.ONES.GetTenant(ctx, fabric, tname)
 	if err != nil {
 		return r.fail(ctx, alloc, reasonONESError, fmt.Sprintf("get tenant: %v", err))
@@ -283,6 +289,60 @@ func (r *GPUAllocationReconciler) modifyGPUs(ctx context.Context, fabric, tenant
 		Action:     action,
 		Scope:      ones.ConfigScopeParticularGPU,
 	})
+}
+
+// conflict describes a server this allocation lists but may not take because
+// another GPUAllocation on the same fabric holds it, or "" when there is none.
+// The webhook rejects such a pair, but not when it was unreachable or when the
+// other allocation's Tenant did not exist yet. The allocation that attached
+// the server first keeps it, otherwise the older one; the other waits.
+func (r *GPUAllocationReconciler) conflict(ctx context.Context, alloc *onesv1alpha1.GPUAllocation, fabric, tname string) (string, error) {
+	var list onesv1alpha1.GPUAllocationList
+	if err := r.List(ctx, &list); err != nil {
+		return "", err
+	}
+	for i := range list.Items {
+		o := &list.Items[i]
+		if o.UID == alloc.UID || !o.DeletionTimestamp.IsZero() {
+			continue
+		}
+		oFabric, oTenant := o.Status.Fabric, o.Status.TenantName
+		if oFabric == "" {
+			var t onesv1alpha1.Tenant
+			if err := r.Get(ctx, client.ObjectKey{Namespace: o.Namespace, Name: o.Spec.TenantRef}, &t); err != nil {
+				if apierrors.IsNotFound(err) {
+					continue
+				}
+				return "", err
+			}
+			oFabric, oTenant = t.Spec.Fabric, t.ONESName()
+		}
+		if oFabric != fabric {
+			continue
+		}
+		for _, s := range alloc.Spec.Servers {
+			if appliedIndex(alloc, s.Name) >= 0 || (appliedIndex(o, s.Name) < 0 && !older(o, alloc)) {
+				continue
+			}
+			for _, other := range o.Spec.Servers {
+				if other.Name != s.Name {
+					continue
+				}
+				if why := s.ConflictWith(other, tname == oTenant); why != "" {
+					return fmt.Sprintf("server %q is already in GPUAllocation %s/%s %s", s.Name, o.Namespace, o.Name, why), nil
+				}
+			}
+		}
+	}
+	return "", nil
+}
+
+// older reports whether a was created before b, by name when at the same time.
+func older(a, b *onesv1alpha1.GPUAllocation) bool {
+	if !a.CreationTimestamp.Equal(&b.CreationTimestamp) {
+		return a.CreationTimestamp.Before(&b.CreationTimestamp)
+	}
+	return a.Namespace+"/"+a.Name < b.Namespace+"/"+b.Name
 }
 
 func (r *GPUAllocationReconciler) wait(ctx context.Context, a *onesv1alpha1.GPUAllocation, reason, msg string) (ctrl.Result, error) {

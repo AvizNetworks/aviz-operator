@@ -197,7 +197,9 @@ fabric's storage VPC (`<fabric>-Storage-VPC`) or a tenant VPC
 VPC is whatever `defaultStorageName` in `GET /fabrics` reports.
 A GPUAllocation whose Tenant does not exist yet is accepted with a warning.
 Deletions and metadata updates are never checked, so cleanup cannot be
-blocked. The CRDs also reject a VPCPeering with `vpc` equal to `peerVpc`.
+blocked. If the webhook cannot be reached, creates fail and updates go
+through. Either way the controller does not attach a server that another
+GPUAllocation holds: it sets Ready=False, reason=ServerConflict, and waits. The CRDs also reject a VPCPeering with `vpc` equal to `peerVpc`.
 `ENABLE_WEBHOOKS=false` turns the webhooks off, for example with `make run`.
 
 ### Existing ONES objects

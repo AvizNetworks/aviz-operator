@@ -181,6 +181,37 @@ var _ = Describe("GPUAllocation controller", func() {
 		Eventually(gone(t), timeout, interval).Should(BeTrue())
 	})
 
+	It("leaves a server to the allocation that holds it and makes a conflicting one wait", func() {
+		t := readyTenant("gpu-t6")
+		alloc := func(name string, servers ...string) *onesv1alpha1.GPUAllocation {
+			a := &onesv1alpha1.GPUAllocation{
+				ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: testNamespace},
+				Spec:       onesv1alpha1.GPUAllocationSpec{TenantRef: "gpu-t6"},
+			}
+			for _, s := range servers {
+				a.Spec.Servers = append(a.Spec.Servers, onesv1alpha1.GPUServer{Name: s})
+			}
+			return a
+		}
+		first := alloc("alloc-c1", "h20")
+		Expect(k8sClient.Create(ctx, first)).To(Succeed())
+		Eventually(readyReason(first, func() []metav1.Condition { return first.Status.Conditions }), timeout, interval).Should(Equal(reasonReady))
+
+		// The webhook would reject this one; the controller must not act on it either.
+		second := alloc("alloc-c2", "h20", "h21")
+		Expect(k8sClient.Create(ctx, second)).To(Succeed())
+		Eventually(readyReason(second, func() []metav1.Condition { return second.Status.Conditions }), timeout, interval).Should(Equal(reasonServerConflict))
+		Expect(second.Status.Conditions[0].Message).To(ContainSubstring("already in GPUAllocation " + testNamespace + "/alloc-c1"))
+		Consistently(func() []string { return fakeAPI.Servers("fab2", "gpu-t6") }, "2s", interval).Should(Equal([]string{"h20"}))
+
+		Expect(k8sClient.Delete(ctx, second)).To(Succeed())
+		Eventually(gone(second), timeout, interval).Should(BeTrue())
+		Expect(k8sClient.Delete(ctx, first)).To(Succeed())
+		Eventually(gone(first), timeout, interval).Should(BeTrue())
+		Expect(k8sClient.Delete(ctx, t)).To(Succeed())
+		Eventually(gone(t), timeout, interval).Should(BeTrue())
+	})
+
 	It("waits for a missing Tenant", func() {
 		a := &onesv1alpha1.GPUAllocation{
 			ObjectMeta: metav1.ObjectMeta{Name: "alloc3", Namespace: testNamespace},
