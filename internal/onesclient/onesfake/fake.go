@@ -281,15 +281,21 @@ func unknownVPC(vpc string) bool { return strings.HasPrefix(vpc, "no-such-") }
 
 func tenantVPC(vpc string) bool { return strings.HasSuffix(vpc, "-north-south") }
 
-func invalidVPC(vpc string) error {
-	return &ones.BadRequestError{APIError: ones_gfx.APIError{StatusCode: 400, Message: "invalid VPC name " + vpc}}
+// knownVPCs refuses, like ONES, a peering naming an unknown VPC, and names it.
+func knownVPCs(vpcs ...string) error {
+	for _, vpc := range vpcs {
+		if unknownVPC(vpc) {
+			return &ones.BadRequestError{APIError: ones_gfx.APIError{StatusCode: 400, Message: "invalid VPC name " + vpc}}
+		}
+	}
+	return nil
 }
 
 func (f *Fake) CreateVpcPeering(_ context.Context, fabric, name, vpc, peer, _ string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if unknownVPC(vpc) || unknownVPC(peer) {
-		return invalidVPC(peer)
+	if err := knownVPCs(vpc, peer); err != nil {
+		return err
 	}
 	k := key(fabric, name)
 	if _, ok := f.peerings[k]; ok {
@@ -303,8 +309,8 @@ func (f *Fake) CreateVpcPeering(_ context.Context, fabric, name, vpc, peer, _ st
 func (f *Fake) DeleteVpcPeering(_ context.Context, fabric, name, vpc, peer string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if unknownVPC(vpc) || unknownVPC(peer) {
-		return invalidVPC(peer)
+	if err := knownVPCs(vpc, peer); err != nil {
+		return err
 	}
 	// Like ONES, the first VPC must be the tenant's.
 	if !tenantVPC(vpc) && tenantVPC(peer) {
