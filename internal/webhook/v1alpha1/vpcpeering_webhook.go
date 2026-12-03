@@ -19,7 +19,7 @@ package v1alpha1
 import (
 	"context"
 	"fmt"
-	"regexp"
+	"strings"
 
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -82,7 +82,8 @@ func onesVPCName(fabric, vpc string) bool {
 	if vpc == fabric+"-Storage-VPC" {
 		return true
 	}
-	return regexp.MustCompile("^" + tenantNamePattern + "-" + regexp.QuoteMeta(fabric) + "-north-south$").MatchString(vpc)
+	tenant, ok := strings.CutSuffix(vpc, "-"+fabric+"-north-south")
+	return ok && onesTenantName.MatchString(tenant)
 }
 
 // ValidateUpdate allows every update: the spec cannot change. The webhook is
