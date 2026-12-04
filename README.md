@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="docs/images/aviz-logo-full.png" alt="Aviz Networks: AI for Networks, Networks for AI" width="480">
+</p>
+
 # aviz-operator
 
 [![GitHub release](https://img.shields.io/github/v/release/AvizNetworks/aviz-operator?sort=semver)](https://github.com/AvizNetworks/aviz-operator/releases)
