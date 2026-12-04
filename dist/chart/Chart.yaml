@@ -7,7 +7,7 @@ version: 0.1.0
 appVersion: "0.1.0"
 
 home: https://github.com/AvizNetworks/aviz-operator
-icon: https://raw.githubusercontent.com/AvizNetworks/aviz-operator/master/docs/images/aviz-operator-icon.svg
+icon: https://raw.githubusercontent.com/AvizNetworks/aviz-operator/master/docs/images/aviz-operator-icon.png
 sources:
   - https://github.com/AvizNetworks/aviz-operator
 maintainers:
