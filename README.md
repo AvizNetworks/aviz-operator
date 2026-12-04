@@ -1,5 +1,8 @@
 <p align="center">
-  <img src="docs/images/aviz-logo-full.png" alt="Aviz Networks: AI for Networks, Networks for AI" width="480">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/images/aviz-logo-full-dark.png">
+    <img src="docs/images/aviz-logo-full.png" alt="Aviz Networks: AI for Networks, Networks for AI" width="480">
+  </picture>
 </p>
 
 # aviz-operator
