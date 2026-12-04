@@ -29,6 +29,19 @@ Every resource reports a `Ready` condition with the ONES status:
   operator. To try the operator without ONES, see
   [Try it without ONES](#try-it-without-ones).
 
+## Where the chart is published
+
+Every release publishes the chart in two places; the commands below use the
+first, and either works:
+
+- the OCI registry `oci://ghcr.io/aviznetworks/charts/aviz-operator`;
+- the Helm repo at <https://aviznetworks.github.io/charts>:
+
+  ```sh
+  helm repo add aviz https://aviznetworks.github.io/charts
+  helm install aviz-operator aviz/aviz-operator -n aviz-operator-system --wait
+  ```
+
 ## Look at the chart first (optional)
 
 ```sh

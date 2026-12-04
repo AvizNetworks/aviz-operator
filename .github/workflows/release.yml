@@ -3,7 +3,11 @@ name: Release
 # Pushing a tag vX.Y.Z publishes the operator image, its OLM bundle image and
 # its Helm chart (to CHART_REPO, default oci://ghcr.io/aviznetworks/charts),
 # and a GitHub release with the installers (install.yaml,
-# install-openshift.yaml), the Helm chart and the bundle files.
+# install-openshift.yaml), the Helm chart and the bundle files. It then adds
+# the chart on the release to the Helm repo index that GitHub Pages serves at
+# https://aviznetworks.github.io/charts (index.yaml on the gh-pages branch of
+# AvizNetworks/charts), with the CHARTS_DEPLOY_KEY secret: the private half
+# of a deploy key with write access to that repository.
 #
 # Repository variables, each with the registry host:
 # - IMAGE_REPO: where the image is pushed, default
@@ -100,3 +104,27 @@ jobs:
         run: |
           gh release create "$GITHUB_REF_NAME" --generate-notes \
             dist/install.yaml dist/install-openshift.yaml dist/aviz-operator-*.tgz dist/bundle-*.tar.gz
+
+      - name: Check out the Helm repo
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          repository: AvizNetworks/charts
+          ref: gh-pages
+          path: helm-repo
+          ssh-key: ${{ secrets.CHARTS_DEPLOY_KEY }}
+
+      - name: Add the chart to the Helm repo index
+        run: |
+          # The index points at the chart on this release, so the Helm repo
+          # holds only index.yaml.
+          mkdir chart-index
+          cp "dist/aviz-operator-${GITHUB_REF_NAME#v}.tgz" chart-index/
+          helm repo index chart-index --merge helm-repo/index.yaml \
+            --url "https://github.com/$GITHUB_REPOSITORY/releases/download/$GITHUB_REF_NAME"
+          cp chart-index/index.yaml helm-repo/index.yaml
+          cd helm-repo
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add index.yaml
+          git commit -m "Add aviz-operator ${GITHUB_REF_NAME#v}"
+          git push
