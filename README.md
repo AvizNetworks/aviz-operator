@@ -30,7 +30,9 @@ The operator runs in any Kubernetes cluster that can reach ONES, and needs
 Kubernetes 1.31 or later.
 
 - **Helm**: `helm install aviz-operator oci://ghcr.io/aviznetworks/charts/aviz-operator`,
-  after installing cert-manager and creating the ONES Secret. See
+  or from the Helm repo at <https://aviznetworks.github.io/charts>
+  (`helm repo add aviz https://aviznetworks.github.io/charts`, then
+  `aviz/aviz-operator`), after installing cert-manager and creating the ONES Secret. See
   [Helm on vanilla Kubernetes](#helm-on-vanilla-kubernetes).
 - **Manifests**: `install.yaml` (cert-manager) or `install-openshift.yaml`
   (OpenShift service CA) from each [release](https://github.com/AvizNetworks/aviz-operator/releases).
@@ -362,8 +364,8 @@ Each GitHub release `vX.Y.Z` comes with the image tag `vX.Y.Z` and:
 - `install-openshift.yaml`: the same, with the certificate from the OpenShift
   service CA;
 - `aviz-operator-X.Y.Z.tgz`: a Helm chart (cert-manager by default), also
-  published as `oci://ghcr.io/aviznetworks/charts/aviz-operator` and listed on
-  Artifact Hub.
+  published as `oci://ghcr.io/aviznetworks/charts/aviz-operator`, added to the
+  Helm repo at <https://aviznetworks.github.io/charts> and listed on Artifact Hub.
 
 The installers and the chart use the image from
 `ghcr.io/aviznetworks/aviz-operator`, which any Kubernetes cluster can pull.
@@ -378,6 +380,9 @@ kubectl apply -f install.yaml
 # or
 helm install aviz-operator oci://ghcr.io/aviznetworks/charts/aviz-operator \
   --version X.Y.Z -n aviz-operator-system
+# or, from the Helm repo
+helm repo add aviz https://aviznetworks.github.io/charts
+helm install aviz-operator aviz/aviz-operator --version X.Y.Z -n aviz-operator-system
 ```
 
 ### Helm on vanilla Kubernetes
