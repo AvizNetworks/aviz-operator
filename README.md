@@ -500,6 +500,11 @@ Layout:
   attach, the operator records the server in status, so a call that times out
   after ONES completed it is still recognised as the operator's own work.
 
+## Support
+
+- **Issues:** [Open an issue](https://github.com/AvizNetworks/aviz-operator/issues/new)
+- **Security:** report vulnerabilities to [security@aviznetworks.com](mailto:security@aviznetworks.com)
+
 ## License
 
 Apache 2.0.
