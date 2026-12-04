@@ -1,4 +1,11 @@
+<p align="center">
+  <img src="docs/images/aviz-logo-full.png" alt="Aviz Networks: AI for Networks, Networks for AI" width="480">
+</p>
+
 # aviz-operator
+
+[![GitHub release](https://img.shields.io/github/v/release/AvizNetworks/aviz-operator?sort=semver)](https://github.com/AvizNetworks/aviz-operator/releases)
+[![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
 
 A Kubernetes operator for **Aviz ONES AI** fabrics. You declare
 ONES tenants, GPU server allocations and VPC peerings as Kubernetes objects,
@@ -14,6 +21,83 @@ through the [ONES GFX Go SDK](https://github.com/AvizNetworks/ones-gfx-sdk).
 | v0.1.0 | 4.4 |
 
 
+## Deploying the operator
+
+The operator runs in any Kubernetes cluster that can reach ONES, and needs
+Kubernetes 1.31 or later.
+
+- **Helm**: `helm install aviz-operator oci://ghcr.io/aviznetworks/charts/aviz-operator`,
+  after installing cert-manager and creating the ONES Secret. See
+  [Helm on vanilla Kubernetes](#helm-on-vanilla-kubernetes).
+- **Manifests**: `install.yaml` (cert-manager) or `install-openshift.yaml`
+  (OpenShift service CA) from each [release](https://github.com/AvizNetworks/aviz-operator/releases).
+  See [Install a release](#install-a-release).
+- **OpenShift OperatorHub**: as a Red Hat certified operator (certification in
+  progress).
+
+Samples for every resource are in [`config/samples/`](config/samples/).
+
+## What this version does
+
+Version 0.1.x manages three kinds of ONES objects from Kubernetes. Every
+resource reports a `Ready` condition with the state ONES reports.
+
+- **Tenants** (`Tenant`): creates and deletes ONES tenants on a fabric, with
+  description, GPU quota (`maxGpusAllowed`) and sharing. Its status mirrors
+  ONES: configuration status, VLAN, VNI, subnets, GPUs and servers. An
+  existing ONES tenant can be adopted instead of created, and
+  `deletionPolicy: Retain` keeps it in ONES when the Kubernetes object is
+  deleted.
+- **GPU allocation** (`GPUAllocation`): attaches whole servers to a tenant,
+  or, with `scope: ParticularGPU`, individual GPUs of a shared server, so that
+  several tenants share one server. Servers and GPUs can be added and removed
+  at any time. The operator only removes what it attached; servers attached in
+  the ONES UI or by another tool are left alone.
+- **VPC peering** (`VPCPeering`): peers a tenant VPC with the fabric's storage
+  VPC, so the tenant reaches storage, or with another tenant's VPC; ONES
+  configures the route leak on the fabric. Deleting the object removes the
+  peering.
+- **Admission checks**: requests ONES would refuse, such as invalid names, a
+  missing GPU quota or a server that two tenants would fight over, are rejected
+  when they are applied. See [Admission checks](#admission-checks).
+- **ONES connection**: logs in, renews its session, and logs in again when
+  ONES rejects it. It verifies the ONES certificate, against a CA you provide
+  if needed, and supports mutual TLS. The metric `aviz_operator_ones_up` shows
+  whether ONES is reachable. See [Connecting to ONES](#connecting-to-ones).
+- **Simulator**: `ONES_SIMULATOR=true` runs against an in-memory ONES, for demos
+  and trying manifests without a fabric.
+
+## What this version does not do
+
+- **Change a tenant or a peering in place.** ONES has no update call for them,
+  so their spec is immutable: delete and recreate the object.
+- **Connect servers to tenant networks.** It assigns servers and GPUs to a
+  tenant in ONES; it does not configure the servers' NICs or SR-IOV virtual
+  functions, so workloads on a server do not join the tenant network by
+  themselves.
+- **Repair fabric configuration.** It reports what ONES reports and retries
+  failed requests, but does not inspect switches or DPUs, or re-apply
+  configuration that ONES has lost.
+- **Manage the fabric itself.** Fabrics, devices, users and ONES settings are
+  managed in ONES. Kubernetes Services of type `LoadBalancer`, BGP, and CNI
+  integration are not provided.
+- **Work with more than one ONES.** One installation manages one ONES, for
+  all namespaces of the cluster.
+- **Run on Arm nodes.** The image is built for `amd64` only.
+
+Known ONES behaviour to plan for:
+
+- VPC peering needs a Fabric Manager that can read peerings back, the FM 4.5.0
+  build (as in the tested ONES 4.4 setup); with an older one the VPCPeering
+  reports this in its `Ready` condition.
+- ONES peers two tenant VPCs only when it can place both tenants on one
+  device, for example two tenants sharing a server through per-GPU allocation.
+  Otherwise it refuses the peering, and the VPCPeering shows the ONES error and
+  keeps retrying. Peering a tenant with storage has no such limit.
+- ONES refuses to delete a tenant while any of the fabric's DPUs is
+  unreachable; the operator keeps retrying, and the delete completes once the
+  DPU is back.
+
 ## Architecture
 
 The operator never talks to switches directly. It calls ONES Fabric Manager,
@@ -24,22 +108,22 @@ apply time.
 
 ```mermaid
 flowchart TB
-    user["kubectl, oc or GitOps<br/><small>Applies resource YAML</small>"]
+    user["kubectl, oc or GitOps<br/>applies resource YAML"]
 
-    subgraph k8s["Kubernetes or OpenShift cluster"]
-        api["Kubernetes API<br/><small>Stores resources and status</small>"]
+    subgraph k8s["Kubernetes or OpenShift"]
+        api["Kubernetes API<br/>resources and status"]
         subgraph op["aviz-operator pod"]
-            wh["Admission webhooks<br/><small>Refuse bad specs and duplicates</small>"]
-            ctl["Controllers<br/><small>Tenant · GPUAllocation · VPCPeering</small>"]
-            oc["onesclient (ONES Go SDK)<br/><small>Login renewal, optional mTLS</small>"]
-            mon["ONES monitor<br/><small>aviz_operator_ones_up</small>"]
+            wh["Admission webhooks<br/>refuse bad specs"]
+            ctl["Controllers<br/>Tenant, GPUAllocation,<br/>VPCPeering"]
+            oc["ONES client (SDK)<br/>session renewal,<br/>optional mTLS"]
+            mon["ONES monitor<br/>aviz_operator_ones_up"]
         end
-        cert["Webhook certificate<br/><small>cert-manager, OpenShift service CA or OLM</small>"]
-        secret["Secrets<br/><small>ones-credentials; optional ones-tls</small>"]
+        cert["Webhook certificate<br/>cert-manager, OpenShift<br/>service CA or OLM"]
+        secret["Secrets<br/>ones-credentials,<br/>optional ones-tls"]
     end
 
-    fm["ONES Fabric Manager<br/><small>REST API at /api/fm</small>"]
-    sw["Spectrum-X fabric switches<br/><small>VNI, VLAN, ports configured</small>"]
+    fm["ONES Fabric Manager<br/>REST API"]
+    sw["AI fabric<br/>switches and DPUs<br/>VNI, VLAN, ports"]
 
     user --> api
     api -->|admit?| wh
@@ -62,17 +146,17 @@ the Tenant controller does each time it reconciles it:
 
 ```mermaid
 flowchart TB
-    w{"Admission webhook<br/><small>Valid name, GPU quota,<br/>not a duplicate?</small>"}
-    r["Refused at apply<br/><small>Nothing reaches ONES</small>"]
-    a["Tenant resource applied<br/><small>Finalizer added</small>"]
-    b{"Tenant already<br/>exists in ONES?"}
-    x["Ready=False, AlreadyExists<br/><small>Add adopt annotation to manage it</small>"]
-    c["Create tenant in ONES<br/><small>Sent with idempotency key</small>"]
-    d{"Poll config_status"}
-    f["Ready=False, ConfigurationFailed<br/><small>Retries every 30 seconds</small>"]
-    e["Ready=True<br/><small>Status: VNI, VLAN, subnets</small>"]
-    g["GPUAllocations proceed<br/><small>Attach servers, then GPUs</small>"]
-    h["Re-check every 5 minutes"]
+    w{"Admission webhook:<br/>valid name, GPU quota,<br/>not a duplicate?"}
+    r["Refused at apply<br/>nothing reaches ONES"]
+    a["Tenant applied<br/>finalizer added"]
+    b{"Tenant already<br/>in ONES?"}
+    x["Ready=False<br/>AlreadyExists:<br/>add adopt annotation"]
+    c["Create tenant in ONES<br/>with idempotency key"]
+    d{"Poll<br/>config_status"}
+    f["Ready=False<br/>ConfigurationFailed,<br/>retry every 30 s"]
+    e["Ready=True<br/>VNI, VLAN, subnets"]
+    g["GPUAllocations proceed<br/>servers, then GPUs"]
+    h["Re-check<br/>every 5 minutes"]
 
     w -->|no| r
     w -->|yes| a
@@ -407,13 +491,6 @@ Layout:
 - Creates send an idempotency key derived from the object UID. Before each
   attach, the operator records the server in status, so a call that times out
   after ONES completed it is still recognised as the operator's own work.
-
-## Features 
-
-- Managing ONES via CRDs
-- Tenant management
-- GPU Allocations
-- VPC peering to Storage 
 
 ## License
 
