@@ -104,22 +104,22 @@ apply time.
 
 ```mermaid
 flowchart TB
-    user["kubectl, oc or GitOps<br/><small>Applies resource YAML</small>"]
+    user["kubectl, oc or GitOps<br/>applies resource YAML"]
 
-    subgraph k8s["Kubernetes or OpenShift cluster"]
-        api["Kubernetes API<br/><small>Stores resources and status</small>"]
+    subgraph k8s["Kubernetes or OpenShift"]
+        api["Kubernetes API<br/>resources and status"]
         subgraph op["aviz-operator pod"]
-            wh["Admission webhooks<br/><small>Refuse bad specs and duplicates</small>"]
-            ctl["Controllers<br/><small>Tenant · GPUAllocation · VPCPeering</small>"]
-            oc["onesclient (ONES Go SDK)<br/><small>Login renewal, optional mTLS</small>"]
-            mon["ONES monitor<br/><small>aviz_operator_ones_up</small>"]
+            wh["Admission webhooks<br/>refuse bad specs"]
+            ctl["Controllers<br/>Tenant, GPUAllocation,<br/>VPCPeering"]
+            oc["ONES client (SDK)<br/>session renewal,<br/>optional mTLS"]
+            mon["ONES monitor<br/>aviz_operator_ones_up"]
         end
-        cert["Webhook certificate<br/><small>cert-manager, OpenShift service CA or OLM</small>"]
-        secret["Secrets<br/><small>ones-credentials; optional ones-tls</small>"]
+        cert["Webhook certificate<br/>cert-manager, OpenShift<br/>service CA or OLM"]
+        secret["Secrets<br/>ones-credentials,<br/>optional ones-tls"]
     end
 
-    fm["ONES Fabric Manager<br/><small>REST API at /api/fm</small>"]
-    sw["Spectrum-X fabric switches<br/><small>VNI, VLAN, ports configured</small>"]
+    fm["ONES Fabric Manager<br/>REST API"]
+    sw["AI fabric<br/>switches and DPUs<br/>VNI, VLAN, ports"]
 
     user --> api
     api -->|admit?| wh
@@ -142,17 +142,17 @@ the Tenant controller does each time it reconciles it:
 
 ```mermaid
 flowchart TB
-    w{"Admission webhook<br/><small>Valid name, GPU quota,<br/>not a duplicate?</small>"}
-    r["Refused at apply<br/><small>Nothing reaches ONES</small>"]
-    a["Tenant resource applied<br/><small>Finalizer added</small>"]
-    b{"Tenant already<br/>exists in ONES?"}
-    x["Ready=False, AlreadyExists<br/><small>Add adopt annotation to manage it</small>"]
-    c["Create tenant in ONES<br/><small>Sent with idempotency key</small>"]
-    d{"Poll config_status"}
-    f["Ready=False, ConfigurationFailed<br/><small>Retries every 30 seconds</small>"]
-    e["Ready=True<br/><small>Status: VNI, VLAN, subnets</small>"]
-    g["GPUAllocations proceed<br/><small>Attach servers, then GPUs</small>"]
-    h["Re-check every 5 minutes"]
+    w{"Admission webhook:<br/>valid name, GPU quota,<br/>not a duplicate?"}
+    r["Refused at apply<br/>nothing reaches ONES"]
+    a["Tenant applied<br/>finalizer added"]
+    b{"Tenant already<br/>in ONES?"}
+    x["Ready=False<br/>AlreadyExists:<br/>add adopt annotation"]
+    c["Create tenant in ONES<br/>with idempotency key"]
+    d{"Poll<br/>config_status"}
+    f["Ready=False<br/>ConfigurationFailed,<br/>retry every 30 s"]
+    e["Ready=True<br/>VNI, VLAN, subnets"]
+    g["GPUAllocations proceed<br/>servers, then GPUs"]
+    h["Re-check<br/>every 5 minutes"]
 
     w -->|no| r
     w -->|yes| a
