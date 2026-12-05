@@ -172,11 +172,15 @@ func (f *Fake) CreateTenant(_ context.Context, req ones.CreateTenantRequest, _ s
 		return conflict("tenant")
 	}
 	f.record("CreateTenant %s", k)
-	vni := 10000 + len(f.tenants)
+	n := len(f.tenants)
+	vni, vlan := 10000+n, 100+n%3900
+	// Like ONES, give each tenant its own VLAN and CPU and storage subnets.
 	f.tenants[k] = &ones.Tenant{
-		ID: int64(len(f.tenants) + 1), Name: req.TenantName, FabricName: req.FabricName,
+		ID: int64(n + 1), Name: req.TenantName, FabricName: req.FabricName,
 		Description: req.Description, MaxGpusAllowed: req.MaxGpusAllowed,
-		VniID: &vni, ConfigStatus: f.configStatus,
+		VniID: &vni, VlanID: &vlan, ConfigStatus: f.configStatus,
+		VlanSubnetCPU:     fmt.Sprintf("192.%d.0.0/16", n%250),
+		VlanSubnetStorage: fmt.Sprintf("10.3.%d.%d/27", n/8%250, n%8*32),
 	}
 	return nil
 }
