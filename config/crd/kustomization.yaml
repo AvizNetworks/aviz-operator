@@ -5,6 +5,7 @@ resources:
 - bases/ones.aviznetworks.com_tenants.yaml
 - bases/ones.aviznetworks.com_gpuallocations.yaml
 - bases/ones.aviznetworks.com_vpcpeerings.yaml
+- bases/ones.aviznetworks.com_gpunetworks.yaml
 # +kubebuilder:scaffold:crdkustomizeresource
 
 patches:

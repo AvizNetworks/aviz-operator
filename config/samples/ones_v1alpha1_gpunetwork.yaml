@@ -1,0 +1,15 @@
+# Pods in this namespace get a second interface on the Tenant's ONES segment:
+# macvlan on ens34.<tenant VLAN>, addresses from the tenant's CPU subnet.
+# Pods opt in with the annotation  k8s.v1.cni.cncf.io/networks: tenant-sample-backend
+apiVersion: ones.aviznetworks.com/v1alpha1
+kind: GPUNetwork
+metadata:
+  name: tenant-sample-backend
+spec:
+  tenantRef: tenant-sample
+  master: ens34
+  # subnet: CPU            # CPU (default) or Storage
+  # cni: macvlan           # macvlan (default) or ipvlan
+  # vlanMode: Tagged       # Tagged (default): ens34.<vlanId>; Untagged: ens34
+  ipam:
+    range: 192.6.10.0/24   # must lie inside the tenant subnet; omit for all of it
