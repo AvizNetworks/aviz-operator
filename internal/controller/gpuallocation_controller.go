@@ -289,7 +289,12 @@ func (r *GPUAllocationReconciler) unassignVFs(ctx context.Context, alloc *onesv1
 			if attached[server] {
 				if list == nil {
 					var err error
-					if list, err = r.ONES.ListVFs(ctx, fabric, server); err != nil {
+					list, err = r.ONES.ListVFs(ctx, fabric, server)
+					if onesclient.IsNotFound(err) {
+						// ONES no longer knows the server, so it holds none of its VFs.
+						list, err = &ones.VFInterfaceList{}, nil
+					}
+					if err != nil {
 						return fmt.Errorf("list VFs on %s: %w", server, err)
 					}
 				}
