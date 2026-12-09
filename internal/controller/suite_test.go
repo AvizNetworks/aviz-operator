@@ -71,7 +71,10 @@ var _ = BeforeSuite(func() {
 
 	By("bootstrapping test environment")
 	testEnv = &envtest.Environment{
-		CRDDirectoryPaths:     []string{filepath.Join("..", "..", "config", "crd", "bases")},
+		CRDDirectoryPaths: []string{
+			filepath.Join("..", "..", "config", "crd", "bases"),
+			filepath.Join("..", "..", "test", "crds"), // Multus NetworkAttachmentDefinition
+		},
 		ErrorIfCRDPathMissing: true,
 	}
 
@@ -100,6 +103,8 @@ var _ = BeforeSuite(func() {
 	Expect((&TenantReconciler{Client: mgr.GetClient(), Scheme: mgr.GetScheme(), ONES: fakeAPI}).SetupWithManager(mgr)).To(Succeed())
 	Expect((&GPUAllocationReconciler{Client: mgr.GetClient(), Scheme: mgr.GetScheme(), ONES: fakeAPI}).SetupWithManager(mgr)).To(Succeed())
 	Expect((&VPCPeeringReconciler{Client: mgr.GetClient(), Scheme: mgr.GetScheme(), ONES: fakeAPI}).SetupWithManager(mgr)).To(Succeed())
+	Expect(NADKindInstalled(mgr.GetRESTMapper())).To(BeTrue())
+	Expect((&GPUNetworkReconciler{Client: mgr.GetClient(), Scheme: mgr.GetScheme()}).SetupWithManager(mgr)).To(Succeed())
 	go func() {
 		defer GinkgoRecover()
 		Expect(mgr.Start(ctx)).To(Succeed())

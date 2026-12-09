@@ -31,4 +31,7 @@ resources:
 - tenant_admin_role.yaml
 - tenant_editor_role.yaml
 - tenant_viewer_role.yaml
+- gpunetwork_admin_role.yaml
+- gpunetwork_editor_role.yaml
+- gpunetwork_viewer_role.yaml
 

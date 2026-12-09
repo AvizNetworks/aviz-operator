@@ -11,9 +11,22 @@ metadata:
   name: {{ include "aviz-operator.resourceName" (dict "suffix" "manager-role" "context" $) }}
 rules:
 - apiGroups:
+  - k8s.cni.cncf.io
+  resources:
+  - network-attachment-definitions
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
   - ones.aviznetworks.com
   resources:
   - gpuallocations
+  - gpunetworks
   - tenants
   - vpcpeerings
   verbs:
@@ -28,6 +41,7 @@ rules:
   - ones.aviznetworks.com
   resources:
   - gpuallocations/finalizers
+  - gpunetworks/finalizers
   - tenants/finalizers
   - vpcpeerings/finalizers
   verbs:
@@ -36,6 +50,7 @@ rules:
   - ones.aviznetworks.com
   resources:
   - gpuallocations/status
+  - gpunetworks/status
   - tenants/status
   - vpcpeerings/status
   verbs:

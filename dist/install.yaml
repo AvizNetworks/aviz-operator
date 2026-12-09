@@ -237,6 +237,240 @@ kind: CustomResourceDefinition
 metadata:
   annotations:
     controller-gen.kubebuilder.io/version: v0.22.0
+  name: gpunetworks.ones.aviznetworks.com
+spec:
+  group: ones.aviznetworks.com
+  names:
+    kind: GPUNetwork
+    listKind: GPUNetworkList
+    plural: gpunetworks
+    shortNames:
+    - ogn
+    singular: gpunetwork
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.tenantRef
+      name: Tenant
+      type: string
+    - jsonPath: .status.networkAttachmentDefinition
+      name: Network
+      type: string
+    - jsonPath: .status.master
+      name: Master
+      type: string
+    - jsonPath: .status.range
+      name: Range
+      type: string
+    - jsonPath: .status.conditions[?(@.type=="Ready")].status
+      name: Ready
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          GPUNetwork gives pods a second interface on a Tenant's fabric segment. The
+          operator turns the Tenant's ONES VLAN and subnet into a Multus
+          NetworkAttachmentDefinition once ONES reports the tenant configured.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: GPUNetworkSpec describes a pod network on a Tenant's ONES
+              fabric segment.
+            properties:
+              cni:
+                default: macvlan
+                description: CNI is the plugin that creates the pod interface.
+                enum:
+                - macvlan
+                - ipvlan
+                type: string
+              ipam:
+                description: IPAM controls pod addressing.
+                properties:
+                  exclude:
+                    description: |-
+                      Exclude lists CIDRs that are never handed out. Defaults to the subnet's
+                      first address, which is normally the gateway.
+                    items:
+                      type: string
+                    type: array
+                    x-kubernetes-list-type: set
+                  gateway:
+                    description: |-
+                      Gateway is the pod's gateway on this network. Omit it, the default, so
+                      pods reach only the subnet itself and keep eth0 as their default route.
+                    type: string
+                  range:
+                    description: |-
+                      Range is the CIDR addresses are handed out from. It must lie inside the
+                      tenant subnet. Defaults to the whole subnet.
+                    type: string
+                type: object
+              master:
+                description: |-
+                  Master is the node's parent interface toward the fabric, for example
+                  ens34. It must have the same name on every node that runs these pods.
+                pattern: ^[A-Za-z0-9_.-]{1,15}$
+                type: string
+              mtu:
+                description: MTU of the pod interface. Omit to inherit the parent
+                  interface's MTU.
+                maximum: 9216
+                minimum: 576
+                type: integer
+              networkName:
+                description: |-
+                  NetworkName is the name of the NetworkAttachmentDefinition the operator
+                  writes, which pods name in their k8s.v1.cni.cncf.io/networks
+                  annotation. Defaults to metadata.name.
+                maxLength: 63
+                pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+                type: string
+              subnet:
+                default: CPU
+                description: Subnet picks the tenant subnet pods are addressed from.
+                enum:
+                - CPU
+                - Storage
+                type: string
+              tenantRef:
+                description: |-
+                  TenantRef is the name of a Tenant in the same namespace. Its VLAN and
+                  subnet, as ONES reports them, define this network.
+                minLength: 1
+                type: string
+              vlanMode:
+                default: Tagged
+                description: |-
+                  VLANMode says whether pods attach to the tenant's VLAN subinterface
+                  (Tagged, the default) or to master itself (Untagged).
+                enum:
+                - Tagged
+                - Untagged
+                type: string
+            required:
+            - master
+            - tenantRef
+            type: object
+          status:
+            description: GPUNetworkStatus reports the network the operator rendered.
+            properties:
+              conditions:
+                description: |-
+                  Conditions: Ready is True once the NetworkAttachmentDefinition matches
+                  the tenant's current ONES VLAN and subnet.
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
+              master:
+                description: Master is the interface pods attach to, for example ens34.106.
+                type: string
+              networkAttachmentDefinition:
+                description: |-
+                  NetworkAttachmentDefinition is the name of the Multus network the
+                  operator wrote in this namespace.
+                type: string
+              observedGeneration:
+                format: int64
+                type: integer
+              range:
+                description: Range is the CIDR pod addresses are handed out from.
+                type: string
+              subnet:
+                description: Subnet is the tenant subnet the network uses.
+                type: string
+              vlanId:
+                description: VlanID is the tenant's ONES VLAN.
+                type: integer
+            type: object
+        required:
+        - spec
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.22.0
   name: tenants.ones.aviznetworks.com
 spec:
   group: ones.aviznetworks.com
@@ -742,12 +976,96 @@ rules:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
-  name: aviz-operator-manager-role
+  labels:
+    app.kubernetes.io/managed-by: kustomize
+    app.kubernetes.io/name: aviz-operator
+  name: aviz-operator-gpunetwork-admin-role
 rules:
 - apiGroups:
   - ones.aviznetworks.com
   resources:
+  - gpunetworks
+  verbs:
+  - '*'
+- apiGroups:
+  - ones.aviznetworks.com
+  resources:
+  - gpunetworks/status
+  verbs:
+  - get
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: kustomize
+    app.kubernetes.io/name: aviz-operator
+  name: aviz-operator-gpunetwork-editor-role
+rules:
+- apiGroups:
+  - ones.aviznetworks.com
+  resources:
+  - gpunetworks
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
+  - ones.aviznetworks.com
+  resources:
+  - gpunetworks/status
+  verbs:
+  - get
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: kustomize
+    app.kubernetes.io/name: aviz-operator
+  name: aviz-operator-gpunetwork-viewer-role
+rules:
+- apiGroups:
+  - ones.aviznetworks.com
+  resources:
+  - gpunetworks
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
+  - ones.aviznetworks.com
+  resources:
+  - gpunetworks/status
+  verbs:
+  - get
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: aviz-operator-manager-role
+rules:
+- apiGroups:
+  - k8s.cni.cncf.io
+  resources:
+  - network-attachment-definitions
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
+  - ones.aviznetworks.com
+  resources:
   - gpuallocations
+  - gpunetworks
   - tenants
   - vpcpeerings
   verbs:
@@ -762,6 +1080,7 @@ rules:
   - ones.aviznetworks.com
   resources:
   - gpuallocations/finalizers
+  - gpunetworks/finalizers
   - tenants/finalizers
   - vpcpeerings/finalizers
   verbs:
@@ -770,6 +1089,7 @@ rules:
   - ones.aviznetworks.com
   resources:
   - gpuallocations/status
+  - gpunetworks/status
   - tenants/status
   - vpcpeerings/status
   verbs:

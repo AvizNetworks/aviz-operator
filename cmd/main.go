@@ -238,6 +238,19 @@ func main() {
 		setupLog.Error(err, "Failed to create controller", "controller", "vpcpeering")
 		os.Exit(1)
 	}
+	// GPUNetwork writes Multus NetworkAttachmentDefinitions, so it runs only
+	// where Multus is installed. Restart the operator after installing Multus.
+	if controller.NADKindInstalled(mgr.GetRESTMapper()) {
+		if err := (&controller.GPUNetworkReconciler{
+			Client: mgr.GetClient(),
+			Scheme: mgr.GetScheme(),
+		}).SetupWithManager(mgr); err != nil {
+			setupLog.Error(err, "Failed to create controller", "controller", "gpunetwork")
+			os.Exit(1)
+		}
+	} else {
+		setupLog.Info("Multus NetworkAttachmentDefinition CRD not found; GPUNetwork controller disabled")
+	}
 	// ENABLE_WEBHOOKS=false runs without the admission webhooks, for example
 	// with `make run`, which has no webhook certificate.
 	if os.Getenv("ENABLE_WEBHOOKS") != "false" {

@@ -49,4 +49,13 @@ resources:
   webhooks:
     validation: true
     webhookVersion: v1
+- api:
+    crdVersion: v1
+    namespaced: true
+  controller: true
+  domain: aviznetworks.com
+  group: ones
+  kind: GPUNetwork
+  path: github.com/aviznetworks/aviz-operator/api/v1alpha1
+  version: v1alpha1
 version: "3"

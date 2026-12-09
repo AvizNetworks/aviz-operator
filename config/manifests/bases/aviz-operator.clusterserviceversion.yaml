@@ -21,6 +21,11 @@ spec:
   apiservicedefinitions: {}
   customresourcedefinitions:
     owned:
+    - description: GPUNetwork gives pods a second interface on a Tenant's fabric segment.
+      displayName: GPUNetwork
+      kind: GPUNetwork
+      name: gpunetworks.ones.aviznetworks.com
+      version: v1alpha1
     - description: GPUAllocation attaches GPU servers, or individual GPUs, to a Tenant.
       displayName: GPUAllocation
       kind: GPUAllocation
