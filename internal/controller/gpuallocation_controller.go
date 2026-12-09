@@ -18,13 +18,16 @@ package controller
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
+	"strings"
 
 	"github.com/aviznetworks/ones-gfx-sdk/ones-gfx-sdk-go/ones"
 	"github.com/aviznetworks/ones-gfx-sdk/ones-gfx-sdk-go/ones_gfx/resources"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/client-go/util/retry"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
@@ -43,7 +46,7 @@ import (
 // entry is written *before* the ONES call that attaches it, so a call that
 // times out after succeeding is still recognised as ours. A server that is
 // already attached to the tenant but not recorded is left alone, and never
-// detached.
+// detached. The VFs it assigns on those servers are recorded the same way.
 type GPUAllocationReconciler struct {
 	client.Client
 	Scheme *runtime.Scheme
@@ -117,27 +120,30 @@ func (r *GPUAllocationReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 		return r.wait(ctx, alloc, reasonTenantNotReady, fmt.Sprintf("tenant %s/%s not found in ONES", fabric, tname))
 	}
 
-	if err := r.apply(ctx, alloc, remote); err != nil {
-		if onesclient.IsPermanent(err) {
+	if err := r.apply(ctx, alloc, remote, alloc.Spec.Servers); err != nil {
+		if _, invalid := errors.AsType[specError](err); invalid || onesclient.IsPermanent(err) {
 			return r.fail(ctx, alloc, reasonInvalidSpec, err.Error())
 		}
 		return r.fail(ctx, alloc, reasonONESError, err.Error())
 	}
 
 	alloc.Status.ObservedGeneration = alloc.Generation
-	setReady(&alloc.Status.Conditions, alloc.Generation, true, reasonReady,
-		fmt.Sprintf("%d server(s) attached by this allocation", len(alloc.Status.AppliedServers)))
+	setReady(&alloc.Status.Conditions, alloc.Generation, true, reasonReady, readyMessage(alloc))
 	return ctrl.Result{RequeueAfter: resyncInterval}, r.Status().Update(ctx, alloc)
 }
 
-// apply converges ONES on the spec, saving status after each step.
-func (r *GPUAllocationReconciler) apply(ctx context.Context, alloc *onesv1alpha1.GPUAllocation, remote *ones.Tenant) error {
+// apply converges ONES on servers, the wanted servers, saving status after
+// each step. servers is passed rather than read from alloc.Spec: each status
+// update reloads alloc from the API server, spec included.
+func (r *GPUAllocationReconciler) apply(ctx context.Context, alloc *onesv1alpha1.GPUAllocation, remote *ones.Tenant,
+	servers []onesv1alpha1.GPUServer) error {
 	log := logf.FromContext(ctx)
 	fabric, tname := alloc.Status.Fabric, alloc.Status.TenantName
 	perGPU := alloc.Spec.Scope == onesv1alpha1.AllocationScopeParticularGPU
+	servers = slices.Clone(servers)
 
 	desired := map[string]onesv1alpha1.GPUServer{}
-	for _, s := range alloc.Spec.Servers {
+	for _, s := range servers {
 		if s.ScaleUnitIndex == "" {
 			s.ScaleUnitIndex = "0"
 		}
@@ -150,28 +156,18 @@ func (r *GPUAllocationReconciler) apply(ctx context.Context, alloc *onesv1alpha1
 
 	// 1. Unmap GPUs that are no longer wanted (per-GPU scope only).
 	if perGPU {
-		for i := range alloc.Status.AppliedServers {
-			a := &alloc.Status.AppliedServers[i]
-			want := desired[a.Name].GPUs
-			drop := without(a.GPUs, want)
-			if len(drop) == 0 {
-				continue
-			}
-			log.Info("unmapping GPUs", "server", a.Name, "gpus", drop)
-			done, err := r.unmapGPUs(ctx, fabric, tname, a.ScaleUnitIndex, a.Name, drop)
-			a.GPUs = without(a.GPUs, done)
-			if len(done) > 0 {
-				if err := r.Status().Update(ctx, alloc); err != nil {
-					return err
-				}
-			}
-			if err != nil {
-				return fmt.Errorf("unmap GPUs %v on %s: %w", without(drop, done), a.Name, err)
-			}
+		if err := r.unmapUnwantedGPUs(ctx, alloc, desired); err != nil {
+			return err
 		}
 	}
 
-	// 2. Detach servers that are no longer wanted.
+	// 2. Unassign VFs that are no longer wanted, including those on servers
+	// about to be detached.
+	if err := r.unassignVFs(ctx, alloc, desired, attached); err != nil {
+		return err
+	}
+
+	// 3. Detach servers that are no longer wanted.
 	for _, a := range slices.Clone(alloc.Status.AppliedServers) {
 		if _, ok := desired[a.Name]; ok {
 			continue
@@ -192,8 +188,8 @@ func (r *GPUAllocationReconciler) apply(ctx context.Context, alloc *onesv1alpha1
 		}
 	}
 
-	// 3. Attach wanted servers, in spec order.
-	for _, s := range alloc.Spec.Servers {
+	// 4. Attach wanted servers, in spec order.
+	for _, s := range servers {
 		idx := appliedIndex(alloc, s.Name)
 		if attached[s.Name] {
 			if idx < 0 {
@@ -218,9 +214,9 @@ func (r *GPUAllocationReconciler) apply(ctx context.Context, alloc *onesv1alpha1
 		attached[s.Name] = true
 	}
 
-	// 4. Map wanted GPUs (per-GPU scope only).
+	// 5. Map wanted GPUs (per-GPU scope only).
 	if perGPU {
-		for _, s := range alloc.Spec.Servers {
+		for _, s := range servers {
 			idx := appliedIndex(alloc, s.Name)
 			if idx < 0 {
 				continue // attached by something else; not ours to map
@@ -242,7 +238,242 @@ func (r *GPUAllocationReconciler) apply(ctx context.Context, alloc *onesv1alpha1
 			}
 		}
 	}
+
+	// 6. Assign wanted VFs.
+	return r.assignVFs(ctx, alloc, servers)
+}
+
+// unmapUnwantedGPUs unmaps the GPUs this allocation mapped that the spec no
+// longer lists.
+func (r *GPUAllocationReconciler) unmapUnwantedGPUs(ctx context.Context, alloc *onesv1alpha1.GPUAllocation,
+	desired map[string]onesv1alpha1.GPUServer) error {
+	fabric, tname := alloc.Status.Fabric, alloc.Status.TenantName
+	for i := range alloc.Status.AppliedServers {
+		a := &alloc.Status.AppliedServers[i]
+		want := desired[a.Name].GPUs
+		drop := without(a.GPUs, want)
+		if len(drop) == 0 {
+			continue
+		}
+		logf.FromContext(ctx).Info("unmapping GPUs", "server", a.Name, "gpus", drop)
+		done, err := r.unmapGPUs(ctx, fabric, tname, a.ScaleUnitIndex, a.Name, drop)
+		a.GPUs = without(a.GPUs, done)
+		if len(done) > 0 {
+			if err := r.Status().Update(ctx, alloc); err != nil {
+				return err
+			}
+		}
+		if err != nil {
+			return fmt.Errorf("unmap GPUs %v on %s: %w", without(drop, done), a.Name, err)
+		}
+	}
 	return nil
+}
+
+// unassignVFs unassigns the VFs this allocation assigned that the spec no
+// longer lists, including every VF on a server it no longer lists. They go
+// before their server: ONES cannot unassign a VF once the server has left the
+// tenant. ONES's unassign call names no tenant, so a VF is unassigned only
+// while ONES lists it as this tenant's; otherwise just its record goes.
+func (r *GPUAllocationReconciler) unassignVFs(ctx context.Context, alloc *onesv1alpha1.GPUAllocation,
+	desired map[string]onesv1alpha1.GPUServer, attached map[string]bool) error {
+	fabric, tname := alloc.Status.Fabric, alloc.Status.TenantName
+	for i := range alloc.Status.AppliedServers {
+		server := alloc.Status.AppliedServers[i].Name
+		var list *ones.VFInterfaceList
+		for _, vf := range slices.Clone(alloc.Status.AppliedServers[i].VFs) {
+			if slices.Contains(desired[server].VFs, vf.Name) {
+				continue
+			}
+			// ONES frees a server's VFs when the server leaves the tenant.
+			if attached[server] {
+				if list == nil {
+					var err error
+					if list, err = r.ONES.ListVFs(ctx, fabric, server); err != nil {
+						return fmt.Errorf("list VFs on %s: %w", server, err)
+					}
+				}
+				if held, _, err := findVF(list, server, vf.Name); err == nil && held.TenantName == tname {
+					logf.FromContext(ctx).Info("unassigning VF", "server", server, "vf", vf.Name)
+					err := r.ONES.UnassignVF(ctx, fabric, server, vf.Name)
+					if err != nil && !onesclient.IsVFAlreadyFree(err) && !onesclient.IsNotFound(err) {
+						return fmt.Errorf("unassign VF %s on %s: %w", vf.Name, server, err)
+					}
+				}
+			}
+			if err := r.dropVF(ctx, alloc, server, vf.Name); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+// assignVFs assigns the VFs the spec lists on the servers this allocation
+// attached. What ONES lists for each server decides what to do, so a VF freed
+// outside the operator is assigned again. A VF that cannot be assigned as
+// listed does not hold up the others.
+func (r *GPUAllocationReconciler) assignVFs(ctx context.Context, alloc *onesv1alpha1.GPUAllocation,
+	servers []onesv1alpha1.GPUServer) error {
+	var invalid []string
+	for _, s := range servers {
+		if len(s.VFs) == 0 || appliedIndex(alloc, s.Name) < 0 {
+			continue // no VFs, or a server attached by something else
+		}
+		list, err := r.ONES.ListVFs(ctx, alloc.Status.Fabric, s.Name)
+		if err != nil {
+			return fmt.Errorf("list VFs on %s: %w", s.Name, err)
+		}
+		for _, name := range s.VFs {
+			vf, dpu, err := findVF(list, s.Name, name)
+			if err == nil {
+				err = r.assignVF(ctx, alloc, s.Name, name, vf, dpu)
+			}
+			if se, ok := errors.AsType[specError](err); ok {
+				invalid = append(invalid, se.Error())
+			} else if err != nil {
+				return err
+			}
+		}
+	}
+	if len(invalid) > 0 {
+		return specError(strings.Join(invalid, "; "))
+	}
+	return nil
+}
+
+func (r *GPUAllocationReconciler) assignVF(ctx context.Context, alloc *onesv1alpha1.GPUAllocation,
+	server, name string, vf ones.VFInterface, dpu string) error {
+	log := logf.FromContext(ctx)
+	tname := alloc.Status.TenantName
+	recorded := appliedVFIndex(alloc, server, name) >= 0
+	switch {
+	case vf.TenantName != "" && vf.TenantName != tname:
+		// Not this tenant's: forget it, so that it is never unassigned.
+		if err := r.dropVF(ctx, alloc, server, name); err != nil {
+			return err
+		}
+		return specError(fmt.Sprintf("VF %s on %s is assigned to tenant %s", name, server, vf.TenantName))
+	case vf.TenantName == tname && !recorded:
+		log.Info("VF already in the tenant by other means; leaving it unmanaged", "server", server, "vf", name)
+		return nil
+	case vf.TenantName == tname:
+		if !strings.EqualFold(vf.Status, "provisioned") {
+			return fmt.Errorf("ONES reports VF %s on %s as %q", name, server, vf.Status)
+		}
+		return nil
+	}
+	// The VF is free. Record it before assigning it, so that it is still
+	// unassigned later if the status update after the assignment fails.
+	if !recorded {
+		a := &alloc.Status.AppliedServers[appliedIndex(alloc, server)]
+		a.VFs = append(a.VFs, onesv1alpha1.AppliedVF{Name: name, DPU: dpu, Interface: vf.IfName})
+		if err := r.Status().Update(ctx, alloc); err != nil {
+			return err
+		}
+	}
+	log.Info("assigning VF", "server", server, "vf", name)
+	// If another tenant took the VF since the list was read, the next pass
+	// sees it and drops the record.
+	res, err := r.ONES.AssignVF(ctx, alloc.Status.Fabric, server, name, tname)
+	if err != nil {
+		return fmt.Errorf("assign VF %s on %s: %w", name, server, err)
+	}
+	return r.saveVF(ctx, alloc, server, name, res)
+}
+
+// saveVF records what ONES reported for a VF it has just assigned. The VF is
+// assigned whatever happens next, so an update that conflicts with another
+// change to the object is retried on a fresh copy rather than lost.
+func (r *GPUAllocationReconciler) saveVF(ctx context.Context, alloc *onesv1alpha1.GPUAllocation,
+	server, name string, res *ones.VFAssignment) error {
+	if res == nil {
+		return nil
+	}
+	set := func(a *onesv1alpha1.GPUAllocation) {
+		if j := appliedVFIndex(a, server, name); j >= 0 {
+			v := &a.Status.AppliedServers[appliedIndex(a, server)].VFs[j]
+			v.VLAN, v.VNI, v.Gateway = int32(res.VlanID), int32(res.VniID), res.Gateway
+			v.IPAddress, v.IPAssignStatus = res.IPAddress, res.IPAssignStatus
+		}
+	}
+	set(alloc)
+	if err := r.Status().Update(ctx, alloc); !apierrors.IsConflict(err) {
+		return err
+	}
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		latest := &onesv1alpha1.GPUAllocation{}
+		if err := r.Get(ctx, client.ObjectKeyFromObject(alloc), latest); err != nil {
+			return err
+		}
+		set(latest)
+		if err := r.Status().Update(ctx, latest); err != nil {
+			return err
+		}
+		// Keep the spec this pass is applying; take the saved status.
+		alloc.ResourceVersion, alloc.Status = latest.ResourceVersion, latest.Status
+		return nil
+	})
+}
+
+// dropVF removes a VF from the allocation's records.
+func (r *GPUAllocationReconciler) dropVF(ctx context.Context, alloc *onesv1alpha1.GPUAllocation, server, name string) error {
+	if appliedVFIndex(alloc, server, name) < 0 {
+		return nil
+	}
+	a := &alloc.Status.AppliedServers[appliedIndex(alloc, server)]
+	a.VFs = slices.DeleteFunc(a.VFs, func(x onesv1alpha1.AppliedVF) bool { return x.Name == name })
+	return r.Status().Update(ctx, alloc)
+}
+
+// findVF finds the VF whose host interface is name in what ONES lists for
+// server, and the DPU that presents it.
+func findVF(list *ones.VFInterfaceList, server, name string) (ones.VFInterface, string, error) {
+	for _, d := range list.Dpus {
+		for _, v := range d.VfInterfaces {
+			if v.ServerIf == name {
+				return v, d.DpuName, nil
+			}
+		}
+	}
+	return ones.VFInterface{}, "", specError(fmt.Sprintf("ONES lists no VF with host interface %s on server %s", name, server))
+}
+
+// specError is a problem with the spec that retrying cannot fix, found by
+// comparing it with what ONES lists.
+type specError string
+
+func (e specError) Error() string { return string(e) }
+
+func appliedVFIndex(a *onesv1alpha1.GPUAllocation, server, name string) int {
+	i := appliedIndex(a, server)
+	if i < 0 {
+		return -1
+	}
+	return slices.IndexFunc(a.Status.AppliedServers[i].VFs, func(x onesv1alpha1.AppliedVF) bool { return x.Name == name })
+}
+
+// readyMessage sums up what the allocation holds, including VFs that ONES
+// assigned without an address.
+func readyMessage(a *onesv1alpha1.GPUAllocation) string {
+	msg := fmt.Sprintf("%d server(s) attached by this allocation", len(a.Status.AppliedServers))
+	n := 0
+	var noAddress []string
+	for _, s := range a.Status.AppliedServers {
+		for _, v := range s.VFs {
+			n++
+			if strings.EqualFold(v.IPAssignStatus, "IP_ASSIGN_FAILED") {
+				noAddress = append(noAddress, s.Name+"/"+v.Name)
+			}
+		}
+	}
+	if n > 0 {
+		msg += fmt.Sprintf(", %d VF(s) assigned", n)
+	}
+	if len(noAddress) > 0 {
+		msg += fmt.Sprintf("; ONES could not give VF(s) %v an address", noAddress)
+	}
+	return msg
 }
 
 func (r *GPUAllocationReconciler) reconcileDelete(ctx context.Context, alloc *onesv1alpha1.GPUAllocation) (ctrl.Result, error) {
@@ -256,10 +487,9 @@ func (r *GPUAllocationReconciler) reconcileDelete(ctx context.Context, alloc *on
 			return r.fail(ctx, alloc, reasonONESError, fmt.Sprintf("get tenant: %v", err))
 		}
 		if remote != nil {
-			// Reuse apply with an empty spec: unmaps our GPUs, then detaches our servers.
-			empty := alloc.DeepCopy()
-			empty.Spec.Servers = nil
-			if err := r.apply(ctx, empty, remote); err != nil {
+			// Reuse apply with no servers wanted: unmaps our GPUs, unassigns
+			// our VFs, then detaches our servers.
+			if err := r.apply(ctx, alloc, remote, nil); err != nil {
 				return r.fail(ctx, alloc, reasonONESError, err.Error())
 			}
 		}

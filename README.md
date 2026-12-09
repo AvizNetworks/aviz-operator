@@ -55,7 +55,9 @@ resource reports a `Ready` condition with the state ONES reports.
   deleted.
 - **GPU allocation** (`GPUAllocation`): attaches whole servers to a tenant,
   or, with `scope: ParticularGPU`, individual GPUs of a shared server, so that
-  several tenants share one server. Servers and GPUs can be added and removed
+  several tenants share one server. On fabrics with DPUs it also assigns the
+  servers' DPU virtual functions (VFs) to the tenant, so the host reaches the
+  tenant network through them. Servers, GPUs and VFs can be added and removed
   at any time. The operator only removes what it attached; servers attached in
   the ONES UI or by another tool are left alone.
 - **VPC peering** (`VPCPeering`): peers a tenant VPC with the fabric's storage
@@ -76,10 +78,11 @@ resource reports a `Ready` condition with the state ONES reports.
 
 - **Change a tenant or a peering in place.** ONES has no update call for them,
   so their spec is immutable: delete and recreate the object.
-- **Connect servers to tenant networks.** It assigns servers and GPUs to a
-  tenant in ONES; it does not configure the servers' NICs or SR-IOV virtual
-  functions, so workloads on a server do not join the tenant network by
-  themselves.
+- **Configure the servers.** It assigns servers, GPUs and DPU VFs to a
+  tenant in ONES, which configures the fabric and the DPUs. It does not give
+  the VF's host interface an address (unless ONES IPAM or DHCP does), or hand
+  the VF to a pod or VM, for example with the SR-IOV Network Operator, so
+  workloads on a server do not join the tenant network by themselves.
 - **Repair fabric configuration.** It reports what ONES reports and retries
   failed requests, but does not inspect switches or DPUs, or re-apply
   configuration that ONES has lost.
@@ -99,6 +102,9 @@ Known ONES behaviour to plan for:
   device, for example two tenants sharing a server through per-GPU allocation.
   Otherwise it refuses the peering, and the VPCPeering shows the ONES error and
   keeps retrying. Peering a tenant with storage has no such limit.
+- VF assignment needs Fabric Manager 4.5.0. The operator reaches the VF calls
+  on FM itself, port 8443 of the ONES host, and ONES takes about 30 seconds to
+  assign or unassign each VF.
 - ONES refuses to delete a tenant while any of the fabric's DPUs is
   unreachable; the operator keeps retrying, and the delete completes once the
   DPU is back.
@@ -160,7 +166,7 @@ flowchart TB
     d{"Poll<br/>config_status"}
     f["Ready=False<br/>ConfigurationFailed,<br/>retry every 30 s"]
     e["Ready=True<br/>VNI, VLAN, subnets"]
-    g["GPUAllocations proceed<br/>servers, then GPUs"]
+    g["GPUAllocations proceed<br/>servers, GPUs, then VFs"]
     h["Re-check<br/>every 5 minutes"]
 
     w -->|no| r
@@ -181,8 +187,8 @@ The other two controllers follow the same pattern:
 - **GPUAllocation** waits for its Tenant to be Ready, or `NotStarted`: ONES
   configures a new tenant only once servers attach. For each server it records
   ownership in status first, then asks ONES to attach it. With per-GPU scope it
-  maps individual GPUs afterwards. Deletion runs in reverse: unmap GPUs, then
-  detach servers.
+  maps individual GPUs afterwards, and then it assigns the listed VFs.
+  Deletion runs in reverse: unmap GPUs and unassign VFs, then detach servers.
 - **VPCPeering** creates the peering if it's missing, as an async ONES
   operation that it polls, and checks that the two VPCs match the spec. A
   peering has no `config_status`, so it's Ready as soon as ONES reports it.
@@ -199,7 +205,7 @@ API group `ones.aviznetworks.com/v1alpha1`. All resources are namespaced.
 | Kind | Short name | ONES object | Updatable |
 |---|---|---|---|
 | `Tenant` | `ot` | Tenant on a fabric | No: ONES has no update call for description, quota or sharing. Spec is immutable. |
-| `GPUAllocation` | `oga` | Servers (whole-server) or GPUs (per-GPU) attached to a tenant | Yes: add or remove servers and GPUs freely |
+| `GPUAllocation` | `oga` | Servers (whole-server) or GPUs (per-GPU) attached to a tenant, and DPU VFs assigned to it | Yes: add or remove servers, GPUs and VFs freely |
 | `VPCPeering` | `ovp` | Route leak between two VPCs | No: spec is immutable |
 
 Every resource reports a `Ready` condition. `kubectl get ot,oga,ovp` shows
@@ -240,6 +246,7 @@ spec:
     shared: true
     gpus: [G0, G1]          # ParticularGPU only
     scaleUnitIndex: "0"     # ParticularGPU only; default "0"
+    vfs: [eth17, eth18]     # DPU VFs to assign to the tenant, by host interface; optional
 ```
 
 The operator attaches listed servers and detaches servers it attached that
@@ -248,6 +255,19 @@ are no longer listed. It tracks what it attached in
 ONES UI, another tool) is left alone and is never detached. A Tenant
 being deleted waits until every GPUAllocation that points to it is gone,
 because ONES will not delete a tenant that still has servers.
+
+`vfs` names VFs of the server's DPU by their host interface, `serverIf` (such
+as `eth17`) in `GET /fabrics/{fabric}/servers/{server}/vf-interfaces`. The
+operator assigns them after attaching the server and unassigns them before
+detaching it; on a server attached some other way, which it leaves alone, it
+assigns none. `status.appliedServers[].vfs` lists the VFs it assigned, with
+the tenant's VLAN and VNI and the gateway on the DPU; without ONES IPAM, give
+the host interface an address from the tenant's IP pool and route through that
+gateway. A VF that ONES does not list, or lists as another tenant's, sets
+Ready=False with reason `InvalidSpec`; the other VFs are still assigned. A VF
+the operator assigned and that was freed outside it is assigned again. A VF
+put in the tenant some other way is left alone and never unassigned, and a VF
+is unassigned only while ONES lists it as the tenant's.
 
 ### VPCPeering
 

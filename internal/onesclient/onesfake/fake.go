@@ -38,6 +38,7 @@ type Fake struct {
 	servers  map[string][]string            // fabric/tenant -> attached servers
 	gpus     map[string]map[string][]string // fabric/tenant -> server -> GPUs
 	peerings map[string]*ones.VPCPeering    // fabric/name
+	vfs      map[string]string              // fabric/server/DPU interface -> tenant holding the VF
 	calls    []string
 	// configStatus is what new tenants report; see SetConfigStatus.
 	configStatus ones.ConfigStatus
@@ -52,6 +53,7 @@ func New() *Fake {
 		servers:      map[string][]string{},
 		gpus:         map[string]map[string][]string{},
 		peerings:     map[string]*ones.VPCPeering{},
+		vfs:          map[string]string{},
 		configStatus: ones.ConfigStatusPass,
 	}
 }
@@ -64,6 +66,17 @@ func notFound(what string) error {
 
 func conflict(what string) error {
 	return &ones.ConflictError{APIError: ones_gfx.APIError{StatusCode: 409, Message: what + " already exists"}}
+}
+
+// fmError is an FM error answer, with the code FM puts in its body.
+func fmError(status int, code, msg string) error {
+	api := ones_gfx.APIError{StatusCode: status, Message: msg, ResponseBody: map[string]any{
+		"status": "error", "message": msg, "error": map[string]any{"code": code, "detail": msg},
+	}}
+	if status == 404 {
+		return &ones.NotFoundError{APIError: api}
+	}
+	return &ones.ConflictError{APIError: api}
 }
 
 func (f *Fake) record(format string, args ...any) {
@@ -122,6 +135,26 @@ func (f *Fake) UnmapOutOfBand(fabric, tenant, server string, gpus ...string) {
 	}
 }
 
+// VFHolder returns the tenant holding a VF, named by its DPU or host
+// interface, or "" when it is free.
+func (f *Fake) VFHolder(fabric, server, vf string) string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.vfs[vfKey(fabric, server, vfInterface(vf))]
+}
+
+// SetVFHolder assigns a VF to tenant, or frees it when tenant is "", without
+// the operator.
+func (f *Fake) SetVFHolder(fabric, server, vf, tenant string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if tenant == "" {
+		delete(f.vfs, vfKey(fabric, server, vfInterface(vf)))
+		return
+	}
+	f.vfs[vfKey(fabric, server, vfInterface(vf))] = tenant
+}
+
 func (f *Fake) HasTenant(fabric, name string) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -172,11 +205,11 @@ func (f *Fake) CreateTenant(_ context.Context, req ones.CreateTenantRequest, _ s
 		return conflict("tenant")
 	}
 	f.record("CreateTenant %s", k)
-	vni := 10000 + len(f.tenants)
+	vni, vlan, nsVni := 10000+len(f.tenants), 100+len(f.tenants), 6000+len(f.tenants)
 	f.tenants[k] = &ones.Tenant{
 		ID: int64(len(f.tenants) + 1), Name: req.TenantName, FabricName: req.FabricName,
 		Description: req.Description, MaxGpusAllowed: req.MaxGpusAllowed,
-		VniID: &vni, ConfigStatus: f.configStatus,
+		VniID: &vni, VlanID: &vlan, NsVniID: &nsVni, ConfigStatus: f.configStatus,
 	}
 	return nil
 }
@@ -214,6 +247,12 @@ func (f *Fake) UpdateTenantServers(_ context.Context, req ones.UpdateTenantServe
 				return &ones.ConflictError{APIError: ones_gfx.APIError{StatusCode: 409, Message: "server has GPUs mapped"}}
 			}
 			f.servers[k] = slices.DeleteFunc(f.servers[k], func(x string) bool { return x == s.ServerName })
+			// Like ONES, which frees the tenant's VFs on a server that leaves it.
+			for _, v := range serverVFs {
+				if vk := vfKey(req.FabricName, s.ServerName, v[0]); f.vfs[vk] == req.TenantName {
+					delete(f.vfs, vk)
+				}
+			}
 		}
 	}
 	// Like ONES, a tenant is configured on the fabric when servers first attach.
@@ -327,5 +366,87 @@ func (f *Fake) DeleteVpcPeering(_ context.Context, fabric, name, vpc, peer strin
 	}
 	f.record("DeleteVpcPeering %s", k)
 	delete(f.peerings, k)
+	return nil
+}
+
+// serverVFs are the VFs that every server's single DPU presents, as DPU
+// interface and host interface, as on the GTC_Berlin lab fabric.
+var serverVFs = [][2]string{{"swp3", "eth17"}, {"swp4", "eth18"}, {"swp5", "eth19"}, {"swp6", "eth20"}}
+
+// vfInterface returns the DPU interface of a VF named by either interface, or
+// "" when the server has no such VF.
+func vfInterface(name string) string {
+	for _, v := range serverVFs {
+		if name == v[0] || name == v[1] {
+			return v[0]
+		}
+	}
+	return ""
+}
+
+func vfKey(fabric, server, dpuIf string) string { return fabric + "/" + server + "/" + dpuIf }
+
+func (f *Fake) ListVFs(_ context.Context, fabric, server string) (*ones.VFInterfaceList, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	dpu := ones.VFDpuEntry{DpuName: server + "-dpu-00"}
+	for _, v := range serverVFs {
+		vf := ones.VFInterface{IfName: v[0], ServerIf: v[1], Status: "free"}
+		if t := f.vfs[vfKey(fabric, server, v[0])]; t != "" {
+			vf.Status, vf.TenantName = "provisioned", t
+		}
+		dpu.VfInterfaces = append(dpu.VfInterfaces, vf)
+	}
+	return &ones.VFInterfaceList{ServerName: server, FabricName: fabric, DpuCount: 1, Dpus: []ones.VFDpuEntry{dpu}}, nil
+}
+
+func (f *Fake) AssignVF(_ context.Context, fabric, server, vf, tenant string) (*ones.VFAssignment, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	t, ok := f.tenants[key(fabric, tenant)]
+	if !ok {
+		return nil, notFound("tenant")
+	}
+	if !slices.Contains(f.servers[key(fabric, tenant)], server) {
+		return nil, fmError(409, "SERVER_NOT_IN_TENANT",
+			fmt.Sprintf("Server '%s' is not a member of tenant '%s'.", server, tenant))
+	}
+	dpuIf := vfInterface(vf)
+	if dpuIf == "" {
+		return nil, fmError(404, "VF_NOT_FOUND", fmt.Sprintf("VF interface '%s' not found for server '%s'.", vf, server))
+	}
+	k := vfKey(fabric, server, dpuIf)
+	if holder := f.vfs[k]; holder != "" {
+		return nil, fmError(409, "VF_ALREADY_PROVISIONED",
+			fmt.Sprintf("VF '%s' is already provisioned to tenant '%s'.", vf, holder))
+	}
+	f.record("AssignVF %s/%s %s %s", fabric, server, dpuIf, tenant)
+	f.vfs[k] = tenant
+	a := &ones.VFAssignment{
+		VfID: vf, ServerName: server, FabricName: fabric, TenantName: tenant,
+		Status: "provisioned", Gateway: "192.8.128.21/16",
+	}
+	if t.VlanID != nil {
+		a.VlanID = *t.VlanID
+	}
+	if t.NsVniID != nil {
+		a.VniID = *t.NsVniID
+	}
+	return a, nil
+}
+
+func (f *Fake) UnassignVF(_ context.Context, fabric, server, vf string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	dpuIf := vfInterface(vf)
+	if dpuIf == "" {
+		return fmError(404, "VF_NOT_FOUND", fmt.Sprintf("VF interface '%s' not found for server '%s'.", vf, server))
+	}
+	k := vfKey(fabric, server, dpuIf)
+	if f.vfs[k] == "" {
+		return fmError(409, "VF_ALREADY_FREE", fmt.Sprintf("VF '%s' is already free (not assigned to any tenant).", vf))
+	}
+	f.record("UnassignVF %s/%s %s", fabric, server, dpuIf)
+	delete(f.vfs, k)
 	return nil
 }

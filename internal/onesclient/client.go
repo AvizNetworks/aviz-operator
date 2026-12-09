@@ -45,6 +45,12 @@ type API interface {
 	CreateVpcPeering(ctx context.Context, fabric, name, vpc, peerVpc, idempotencyKey string) error
 	DeleteVpcPeering(ctx context.Context, fabric, name, vpc, peerVpc string) error
 
+	// ListVFs returns the VFs that a server's DPUs present to it. vf in
+	// AssignVF and UnassignVF is a VF's DPU interface or host interface name.
+	ListVFs(ctx context.Context, fabric, server string) (*ones.VFInterfaceList, error)
+	AssignVF(ctx context.Context, fabric, server, vf, tenant string) (*ones.VFAssignment, error)
+	UnassignVF(ctx context.Context, fabric, server, vf string) error
+
 	// Ping checks that ONES answers and accepts the operator's login.
 	Ping(ctx context.Context) error
 }
@@ -382,6 +388,36 @@ func (o *Client) DeleteVpcPeering(ctx context.Context, fabric, name, vpc, peerVp
 	})
 }
 
+func (o *Client) ListVFs(ctx context.Context, fabric, server string) (*ones.VFInterfaceList, error) {
+	var l *ones.VFInterfaceList
+	err := o.call(func(c *ones.Client) (err error) {
+		l, err = ones.ListVfInterfaces(ctx, c, fabric, server)
+		return err
+	})
+	if err == nil && l == nil {
+		return nil, fmt.Errorf("ONES answered the VF list for %s with no content", server)
+	}
+	return l, err
+}
+
+// AssignVF binds a VF to the tenant's network on the DPU. FM answers only once
+// the DPU is configured, about 30 seconds per VF.
+func (o *Client) AssignVF(ctx context.Context, fabric, server, vf, tenant string) (*ones.VFAssignment, error) {
+	var a *ones.VFAssignment
+	err := o.call(func(c *ones.Client) (err error) {
+		a, err = ones.AssignVfInterface(ctx, c, fabric, server, vf, tenant)
+		return err
+	})
+	return a, err
+}
+
+func (o *Client) UnassignVF(ctx context.Context, fabric, server, vf string) error {
+	return o.call(func(c *ones.Client) error {
+		_, err := ones.UnassignVfInterface(ctx, c, fabric, server, vf)
+		return err
+	})
+}
+
 func isAuth(err error) bool {
 	var a *ones.AuthenticationError
 	return errors.As(err, &a)
@@ -404,6 +440,31 @@ func IsConflict(err error) bool {
 // as opposed to another conflict such as a busy fabric.
 func IsNotAllocated(err error) bool {
 	return IsConflict(err) && strings.Contains(err.Error(), "not currently allocated")
+}
+
+// IsVFAlreadyFree reports FM's answer to unassigning a VF that no tenant
+// holds, including one freed when its server left the tenant.
+func IsVFAlreadyFree(err error) bool { return errorCode(err) == "VF_ALREADY_FREE" }
+
+// errorCode returns the code FM puts in an error body
+// ({"error": {"code": ...}}), or "".
+func errorCode(err error) string {
+	var body any
+	var c *ones.ConflictError
+	var nf *ones.NotFoundError
+	var br *ones.BadRequestError
+	switch {
+	case errors.As(err, &c):
+		body = c.ResponseBody
+	case errors.As(err, &nf):
+		body = nf.ResponseBody
+	case errors.As(err, &br):
+		body = br.ResponseBody
+	}
+	m, _ := body.(map[string]any)
+	e, _ := m["error"].(map[string]any)
+	code, _ := e["code"].(string)
+	return code
 }
 
 // IsPermanent reports whether retrying the same request cannot succeed:
@@ -446,6 +507,15 @@ func (unconfigured) CreateVpcPeering(context.Context, string, string, string, st
 	return ErrNotConfigured
 }
 func (unconfigured) DeleteVpcPeering(context.Context, string, string, string, string) error {
+	return ErrNotConfigured
+}
+func (unconfigured) ListVFs(context.Context, string, string) (*ones.VFInterfaceList, error) {
+	return nil, ErrNotConfigured
+}
+func (unconfigured) AssignVF(context.Context, string, string, string, string) (*ones.VFAssignment, error) {
+	return nil, ErrNotConfigured
+}
+func (unconfigured) UnassignVF(context.Context, string, string, string) error {
 	return ErrNotConfigured
 }
 func (unconfigured) Ping(context.Context) error { return ErrNotConfigured }

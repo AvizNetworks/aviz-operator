@@ -55,6 +55,17 @@ type GPUServer struct {
 	// +listType=set
 	// +optional
 	GPUs []string `json:"gpus,omitempty"`
+
+	// VFs lists virtual functions (VFs) of the server's DPU to assign to the
+	// tenant, by their host interface name as ONES lists it (serverIf, for
+	// example eth17). ONES then puts each VF in the tenant's network, so the
+	// host reaches the tenant VLAN through it.
+	// +listType=set
+	// +kubebuilder:validation:MaxItems=64
+	// +kubebuilder:validation:items:MaxLength=63
+	// +kubebuilder:validation:items:Pattern=`^[A-Za-z0-9][A-Za-z0-9_.:-]*$`
+	// +optional
+	VFs []string `json:"vfs,omitempty"`
 }
 
 // GPUAllocationSpec defines which GPU servers (and, optionally, which GPUs on
@@ -92,6 +103,41 @@ type AppliedServer struct {
 	ScaleUnitIndex string `json:"scaleUnitIndex,omitempty"`
 	// +optional
 	GPUs []string `json:"gpus,omitempty"`
+	// VFs are the VFs this GPUAllocation assigned to the tenant on this
+	// server.
+	// +listType=map
+	// +listMapKey=name
+	// +optional
+	VFs []AppliedVF `json:"vfs,omitempty"`
+}
+
+// AppliedVF records a VF that a GPUAllocation assigned to its tenant, with the
+// tenant network ONES put it in.
+type AppliedVF struct {
+	// Name is the VF's host interface, as the spec lists it.
+	Name string `json:"name"`
+	// +optional
+	DPU string `json:"dpu,omitempty"`
+	// Interface is the VF's interface on the DPU, for example swp3.
+	// +optional
+	Interface string `json:"interface,omitempty"`
+	// VLAN and VNI identify the tenant network the VF is in.
+	// +optional
+	VLAN int32 `json:"vlan,omitempty"`
+	// +optional
+	VNI int32 `json:"vni,omitempty"`
+	// Gateway is the tenant gateway on the DPU. Without IPAM, give the host
+	// interface an address from the tenant's IP pool and route through it.
+	// +optional
+	Gateway string `json:"gateway,omitempty"`
+	// IPAddress is the address ONES gave the VF, when IPAM or DHCP is enabled
+	// on the fabric.
+	// +optional
+	IPAddress string `json:"ipAddress,omitempty"`
+	// IPAssignStatus is ONES's report on that address, for example
+	// IP_ASSIGN_FAILED when the VF was assigned but its address was not.
+	// +optional
+	IPAssignStatus string `json:"ipAssignStatus,omitempty"`
 }
 
 // GPUAllocationStatus defines the observed state of GPUAllocation.

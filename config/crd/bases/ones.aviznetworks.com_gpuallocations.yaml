@@ -97,6 +97,19 @@ spec:
                         Shared attaches the server in shared mode, so several tenants can each
                         take some of its GPUs. Omit to keep ONES's default.
                       type: boolean
+                    vfs:
+                      description: |-
+                        VFs lists virtual functions (VFs) of the server's DPU to assign to the
+                        tenant, by their host interface name as ONES lists it (serverIf, for
+                        example eth17). ONES then puts each VF in the tenant's network, so the
+                        host reaches the tenant VLAN through it.
+                      items:
+                        maxLength: 63
+                        pattern: ^[A-Za-z0-9][A-Za-z0-9_.:-]*$
+                        type: string
+                      maxItems: 64
+                      type: array
+                      x-kubernetes-list-type: set
                   required:
                   - name
                   type: object
@@ -139,6 +152,55 @@ spec:
                       type: string
                     scaleUnitIndex:
                       type: string
+                    vfs:
+                      description: |-
+                        VFs are the VFs this GPUAllocation assigned to the tenant on this
+                        server.
+                      items:
+                        description: |-
+                          AppliedVF records a VF that a GPUAllocation assigned to its tenant, with the
+                          tenant network ONES put it in.
+                        properties:
+                          dpu:
+                            type: string
+                          gateway:
+                            description: |-
+                              Gateway is the tenant gateway on the DPU. Without IPAM, give the host
+                              interface an address from the tenant's IP pool and route through it.
+                            type: string
+                          interface:
+                            description: Interface is the VF's interface on the DPU,
+                              for example swp3.
+                            type: string
+                          ipAddress:
+                            description: |-
+                              IPAddress is the address ONES gave the VF, when IPAM or DHCP is enabled
+                              on the fabric.
+                            type: string
+                          ipAssignStatus:
+                            description: |-
+                              IPAssignStatus is ONES's report on that address, for example
+                              IP_ASSIGN_FAILED when the VF was assigned but its address was not.
+                            type: string
+                          name:
+                            description: Name is the VF's host interface, as the spec
+                              lists it.
+                            type: string
+                          vlan:
+                            description: VLAN and VNI identify the tenant network
+                              the VF is in.
+                            format: int32
+                            type: integer
+                          vni:
+                            format: int32
+                            type: integer
+                        required:
+                        - name
+                        type: object
+                      type: array
+                      x-kubernetes-list-map-keys:
+                      - name
+                      x-kubernetes-list-type: map
                   required:
                   - name
                   type: object
