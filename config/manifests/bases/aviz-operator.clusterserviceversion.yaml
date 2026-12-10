@@ -80,6 +80,8 @@ spec:
   maintainers:
   - email: rishab.haltore@aviznetworks.com
     name: Rishab Arun Haltore
+  - email: madhupa@aviznetworks.com
+    name: Madhu Paluru
   maturity: alpha
   minKubeVersion: 1.31.0
   provider:
