@@ -17,8 +17,11 @@ limitations under the License.
 package controller
 
 import (
+	"slices"
+
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
+	. "github.com/onsi/gomega/gstruct"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -26,6 +29,9 @@ import (
 
 	onesv1alpha1 "github.com/aviznetworks/aviz-operator/api/v1alpha1"
 )
+
+// vfEth17 is a VF of every server in the fake ONES, by its host interface.
+const vfEth17 = "eth17"
 
 var _ = Describe("GPUAllocation controller", func() {
 	readyTenant := func(name string) *onesv1alpha1.Tenant {
@@ -258,5 +264,109 @@ var _ = Describe("GPUAllocation controller", func() {
 			},
 		}
 		Expect(k8sClient.Create(ctx, a)).NotTo(Succeed())
+	})
+
+	It("assigns VFs after attaching their server and unassigns them before detaching it", func() {
+		t := readyTenant("vf-t1")
+		a := &onesv1alpha1.GPUAllocation{
+			ObjectMeta: metav1.ObjectMeta{Name: "alloc-vf1", Namespace: testNamespace},
+			Spec: onesv1alpha1.GPUAllocationSpec{
+				TenantRef: "vf-t1",
+				Servers:   []onesv1alpha1.GPUServer{{Name: "h40", VFs: []string{vfEth17, "eth18"}}},
+			},
+		}
+		Expect(k8sClient.Create(ctx, a)).To(Succeed())
+		conds := func() []metav1.Condition { return a.Status.Conditions }
+		Eventually(readyReason(a, conds), timeout, interval).Should(Equal(reasonReady))
+		Expect(a.Status.Conditions[0].Message).To(ContainSubstring("2 VF(s) assigned"))
+		Expect(fakeAPI.VFHolder("fab2", "h40", vfEth17)).To(Equal("vf-t1"))
+		Expect(fakeAPI.VFHolder("fab2", "h40", "eth18")).To(Equal("vf-t1"))
+		vfs := a.Status.AppliedServers[0].VFs
+		Expect(vfs).To(HaveLen(2))
+		Expect(vfs[1]).To(MatchFields(IgnoreExtras, Fields{
+			"Name": Equal("eth18"), "DPU": Equal("h40-dpu-00"), "Interface": Equal("swp4"),
+			"Gateway": Not(BeEmpty()), "VLAN": BeNumerically(">", 0),
+		}))
+
+		By("dropping one VF from the spec")
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(a), a)).To(Succeed())
+		a.Spec.Servers[0].VFs = []string{vfEth17}
+		Expect(k8sClient.Update(ctx, a)).To(Succeed())
+		Eventually(func() string { return fakeAPI.VFHolder("fab2", "h40", "eth18") }, timeout, interval).Should(BeEmpty())
+		Expect(fakeAPI.VFHolder("fab2", "h40", vfEth17)).To(Equal("vf-t1"))
+
+		By("deleting the allocation: the VF goes before its server")
+		Expect(k8sClient.Delete(ctx, a)).To(Succeed())
+		Eventually(gone(a), timeout, interval).Should(BeTrue())
+		Expect(fakeAPI.VFHolder("fab2", "h40", vfEth17)).To(BeEmpty())
+		calls := fakeAPI.Calls()
+		unassign := slices.Index(calls, "UnassignVF fab2/h40 swp3")
+		detachCall := slices.Index(calls, "UpdateTenantServers fab2/vf-t1 DELETE h40")
+		Expect(unassign).To(BeNumerically(">=", 0))
+		Expect(detachCall).To(BeNumerically(">", unassign))
+
+		Expect(k8sClient.Delete(ctx, t)).To(Succeed())
+		Eventually(gone(t), timeout, interval).Should(BeTrue())
+	})
+
+	It("never unassigns a VF that another tenant holds by now", func() {
+		t := readyTenant("vf-t3")
+		a := &onesv1alpha1.GPUAllocation{
+			ObjectMeta: metav1.ObjectMeta{Name: "alloc-vf3", Namespace: testNamespace},
+			Spec: onesv1alpha1.GPUAllocationSpec{
+				TenantRef: "vf-t3",
+				Servers:   []onesv1alpha1.GPUServer{{Name: "h43", VFs: []string{vfEth17}}},
+			},
+		}
+		Expect(k8sClient.Create(ctx, a)).To(Succeed())
+		conds := func() []metav1.Condition { return a.Status.Conditions }
+		Eventually(readyReason(a, conds), timeout, interval).Should(Equal(reasonReady))
+
+		By("moving the VF to another tenant outside the operator, then dropping it from the spec")
+		fakeAPI.SetVFHolder("fab2", "h43", vfEth17, "intruder")
+		DeferCleanup(fakeAPI.SetVFHolder, "fab2", "h43", vfEth17, "")
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(a), a)).To(Succeed())
+		a.Spec.Servers[0].VFs = nil
+		Expect(k8sClient.Update(ctx, a)).To(Succeed())
+		Eventually(func() []onesv1alpha1.AppliedVF {
+			Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(a), a)).To(Succeed())
+			return a.Status.AppliedServers[0].VFs
+		}, timeout, interval).Should(BeEmpty())
+		Expect(fakeAPI.VFHolder("fab2", "h43", vfEth17)).To(Equal("intruder"))
+		Expect(fakeAPI.Calls()).NotTo(ContainElement("UnassignVF fab2/h43 swp3"))
+
+		Expect(k8sClient.Delete(ctx, a)).To(Succeed())
+		Eventually(gone(a), timeout, interval).Should(BeTrue())
+		Expect(k8sClient.Delete(ctx, t)).To(Succeed())
+		Eventually(gone(t), timeout, interval).Should(BeTrue())
+	})
+
+	It("does not attach again a server that left the tenant before the allocation is deleted", func() {
+		t := readyTenant("gpu-t9")
+		a := &onesv1alpha1.GPUAllocation{
+			ObjectMeta: metav1.ObjectMeta{Name: "alloc-gone", Namespace: testNamespace},
+			Spec: onesv1alpha1.GPUAllocationSpec{
+				TenantRef: "gpu-t9",
+				Servers:   []onesv1alpha1.GPUServer{{Name: "h45"}},
+			},
+		}
+		Expect(k8sClient.Create(ctx, a)).To(Succeed())
+		Eventually(readyReason(a, func() []metav1.Condition { return a.Status.Conditions }), timeout, interval).Should(Equal(reasonReady))
+
+		By("detaching the server outside the operator, as a detach that timed out but went through")
+		Expect(fakeAPI.UpdateTenantServers(ctx, detach("fab2", "gpu-t9", "h45"))).To(Succeed())
+		Expect(k8sClient.Delete(ctx, a)).To(Succeed())
+		Eventually(gone(a), timeout, interval).Should(BeTrue())
+		Expect(fakeAPI.Servers("fab2", "gpu-t9")).To(BeEmpty())
+		attaches := 0
+		for _, c := range fakeAPI.Calls() {
+			if c == "UpdateTenantServers fab2/gpu-t9 ADD h45" {
+				attaches++
+			}
+		}
+		Expect(attaches).To(Equal(1), "attached only when the allocation was created")
+
+		Expect(k8sClient.Delete(ctx, t)).To(Succeed())
+		Eventually(gone(t), timeout, interval).Should(BeTrue())
 	})
 })
