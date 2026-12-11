@@ -1,15 +1,31 @@
-Thank you for installing {{ .Chart.Name }}.
+{{- $ns := .Release.Namespace }}
+{{- $deploy := include "aviz-operator.resourceName" (dict "suffix" "controller-manager" "context" $) }}
+{{- $secret := lookup "v1" "Secret" $ns "ones-credentials" }}
+Aviz Operator {{ .Chart.AppVersion }} is installed: release {{ .Release.Name }}, namespace {{ $ns }}, chart {{ .Chart.Version }}.
+{{- if $secret }}
 
-Your release is named {{ .Release.Name }}.
+The operator reads its ONES settings from the Secret ones-credentials in {{ $ns }}.
+Check that it is running and connected to ONES:
 
-The controller and CRDs have been installed in namespace {{ .Release.Namespace }}.
+  kubectl -n {{ $ns }} rollout status deploy/{{ $deploy }}
+  kubectl -n {{ $ns }} logs deploy/{{ $deploy }} | grep "ONES is reachable"
+{{- else }}
 
-To verify the installation:
+Next step: the operator needs the Secret ones-credentials in namespace {{ $ns }}, and it does not exist yet.
+Create it, then restart the operator:
 
-  kubectl get pods -n {{ .Release.Namespace }}
-  kubectl get customresourcedefinitions
+  kubectl -n {{ $ns }} create secret generic ones-credentials \
+    --from-literal=ONES_HOST=https://<ones-host> \
+    --from-literal=ONES_USERNAME=<user> \
+    --from-literal=ONES_PASSWORD='<password>'
+  kubectl -n {{ $ns }} rollout restart deploy/{{ $deploy }}
 
-To learn more about the release, try:
+Add --from-literal=ONES_INSECURE=true if ONES uses a self-signed certificate. Then check:
 
-  $ helm status {{ .Release.Name }} -n {{ .Release.Namespace }}
-  $ helm get all {{ .Release.Name }} -n {{ .Release.Namespace }}
+  kubectl -n {{ $ns }} logs deploy/{{ $deploy }} | grep "ONES is reachable"
+{{- end }}
+
+The operator reads the Secret when it starts: after changing it, run
+  kubectl -n {{ $ns }} rollout restart deploy/{{ $deploy }}
+
+Examples, settings and troubleshooting: https://artifacthub.io/packages/helm/aviz-operator/aviz-operator
