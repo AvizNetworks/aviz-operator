@@ -58,16 +58,18 @@ The commands use the release name `aviz-operator` and the namespace
 
    ```sh
    kubectl create namespace aviz-operator-system --dry-run=client -o yaml | kubectl apply -f -
+   # ONES_INSECURE=true is for a self-signed ONES certificate.
+   # Remove that line if ONES has a CA-signed certificate.
    kubectl -n aviz-operator-system create secret generic ones-credentials \
      --from-literal=ONES_HOST=https://<ones-host> \
      --from-literal=ONES_USERNAME=<user> \
      --from-literal=ONES_PASSWORD='<password>' \
+     --from-literal=ONES_INSECURE=true \
      --dry-run=client -o yaml | kubectl apply -f -
    ```
 
-   If ONES uses a self-signed certificate, add
-   `--from-literal=ONES_INSECURE=true` before `--dry-run`. [ONES settings](#ones-settings)
-   lists every key, and how to check ONES's certificate with your own CA instead.
+   [ONES settings](#ones-settings) lists every key, and how to check ONES's
+   certificate with your own CA instead of turning the check off.
 
 3. The operator:
 
