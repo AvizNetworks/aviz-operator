@@ -1,91 +1,152 @@
-# aviz-operator
+# Aviz Operator
 
-A Kubernetes operator for **Aviz ONES AI** fabrics. You declare ONES tenants,
-GPU server allocations and VPC peerings as Kubernetes objects, and the operator
-creates, updates and deletes them in ONES Fabric Manager.
+Manage Aviz ONES AI fabrics from Kubernetes. ONES tenants, GPU server
+allocations and VPC peerings become Kubernetes objects, and the operator
+creates, changes and deletes them in ONES Fabric Manager.
 
-It runs on any Kubernetes cluster that can reach ONES, including OpenShift.
-Red Hat certification for OperatorHub is in progress.
+**Chart 0.1.1 installs Aviz Operator v0.1.0**, the same operator as chart
+0.1.0, with install checks and clearer instructions. On OpenShift, install the
+[Red Hat certified operator](https://catalog.redhat.com/en/software/container-stacks/detail/6b1824556cd42bf435a5c84b)
+from OperatorHub instead (see [OpenShift](#openshift)).
 
-## Custom resources
-
-| Kind | What it manages in ONES |
+| Kind (short name) | What it manages in ONES |
 |---|---|
-| `Tenant` | A tenant on a fabric |
-| `GPUAllocation` | GPU servers, or individual GPUs, attached to a tenant |
-| `VPCPeering` | A route leak between two VPCs, such as a tenant VPC and storage |
+| `Tenant` (`ot`) | A tenant on a fabric |
+| `GPUAllocation` (`oga`) | Whole servers, or particular GPUs, attached to a tenant |
+| `VPCPeering` (`ovp`) | A route leak between two VPCs, such as a tenant VPC and storage |
 
-Every resource reports a `Ready` condition with the ONES status:
-`kubectl get ot,oga,ovp -A`.
+## Requirements
 
-## Prerequisites
+- Kubernetes 1.31 or later, and cluster-admin rights: the chart installs CRDs,
+  cluster roles and an admission webhook.
+- `kubectl`, and Helm 3.8 or later.
+- **cert-manager** in the cluster. It issues the webhook's certificate, and the
+  chart stops with the command to install it when it is missing. Step 1 below
+  installs it.
+- A ONES Fabric Manager that the cluster reaches on ports 443 and 8443, and a
+  ONES user for the operator.
 
-- Kubernetes 1.31 or later (tested on 1.31, 1.34 and OpenShift 5.0)
-- Helm 3.8 or later
-- [cert-manager](https://cert-manager.io), for the admission webhooks'
-  certificate. The install below adds it; to go without it, see
-  [Without cert-manager](#without-cert-manager).
-- A ONES Fabric Manager the cluster can reach, and a ONES user for the
-  operator. To try the operator without ONES, see
-  [Try it without ONES](#try-it-without-ones).
-
-## Where the chart is published
-
-Every release publishes the chart in two places; the commands below use the
-first, and either works:
-
-- the OCI registry `oci://ghcr.io/aviznetworks/charts/aviz-operator`;
-- the Helm repo at <https://aviznetworks.github.io/charts>:
-
-  ```sh
-  helm repo add aviz https://aviznetworks.github.io/charts
-  helm install aviz-operator aviz/aviz-operator -n aviz-operator-system --wait
-  ```
-
-## Look at the chart first (optional)
+## Before you start: is it already installed?
 
 ```sh
-helm show chart  oci://ghcr.io/aviznetworks/charts/aviz-operator
-helm show values oci://ghcr.io/aviznetworks/charts/aviz-operator
-helm pull        oci://ghcr.io/aviznetworks/charts/aviz-operator   # saves the .tgz
+helm list -A | grep aviz-operator
+kubectl get crd | grep ones.aviznetworks.com
+kubectl get csv -A 2>/dev/null | grep aviz-operator   # OpenShift and OLM
 ```
+
+| You see | Do this |
+|---|---|
+| Nothing | Follow [Install](#install). |
+| A Helm release | Follow [Install](#install) with that release's name and namespace: `helm upgrade --install` updates it in place. |
+| An `aviz-operator` CSV | It was installed from OperatorHub. Use it, and do not install it with Helm as well. |
+| Only the CRDs | They are left from an earlier install. [Install](#install) takes them over when the release name and namespace are the same as before; otherwise see *invalid ownership metadata* in [Troubleshooting](#troubleshooting). |
 
 ## Install
 
-```sh
-# 1. cert-manager, if the cluster does not have it yet
-helm install cert-manager oci://quay.io/jetstack/charts/cert-manager \
-  -n cert-manager --create-namespace --set crds.enabled=true --wait
+The commands use the release name `aviz-operator` and the namespace
+`aviz-operator-system`. Each command can be run again safely.
 
-# 2. ONES settings
-kubectl create namespace aviz-operator-system
-kubectl -n aviz-operator-system create secret generic ones-credentials \
-  --from-literal=ONES_HOST=https://<ones-host> \
-  --from-literal=ONES_USERNAME=<user> \
-  --from-literal=ONES_PASSWORD=<password>
+1. cert-manager. Skip this if `kubectl get crd certificates.cert-manager.io`
+   finds it.
 
-# 3. the operator
-helm install aviz-operator oci://ghcr.io/aviznetworks/charts/aviz-operator \
-  -n aviz-operator-system --wait
+   ```sh
+   helm upgrade --install cert-manager oci://quay.io/jetstack/charts/cert-manager \
+     --version v1.21.3 -n cert-manager --create-namespace --set crds.enabled=true --wait
+   ```
 
-# 4. check it: the pod is Running and the log says "ONES is reachable"
-kubectl -n aviz-operator-system get pods
-kubectl -n aviz-operator-system logs deploy/aviz-operator-controller-manager | grep ONES
-```
+2. The namespace and the ONES settings:
 
-The operator reads the Secret when it starts. If you create or change it after
-the install, restart the operator:
-`kubectl -n aviz-operator-system rollout restart deploy/aviz-operator-controller-manager`.
+   ```sh
+   kubectl create namespace aviz-operator-system --dry-run=client -o yaml | kubectl apply -f -
+   # ONES_INSECURE=true is for a self-signed ONES certificate.
+   # Remove that line if ONES has a CA-signed certificate.
+   kubectl -n aviz-operator-system create secret generic ones-credentials \
+     --from-literal=ONES_HOST=https://<ones-host> \
+     --from-literal=ONES_USERNAME=<user> \
+     --from-literal=ONES_PASSWORD='<password>' \
+     --from-literal=ONES_INSECURE=true \
+     --dry-run=client -o yaml | kubectl apply -f -
+   ```
 
-If ONES uses a certificate from a private or self-signed CA, put the CA in the
-Secret `ones-tls` as `ca.crt` and add
-`ONES_CA_FILE=/etc/ones-tls/ca.crt` to `ones-credentials`; the chart mounts
-`ones-tls` at `/etc/ones-tls`. `ONES_INSECURE=true` turns certificate
-checking off and is meant for testing only.
+   [ONES settings](#ones-settings) lists every key, and how to check ONES's
+   certificate with your own CA instead of turning the check off.
 
-## Example
+3. The operator:
 
-Use your own fabric and server names, as ONES shows them.
+   ```sh
+   helm upgrade --install aviz-operator oci://ghcr.io/aviznetworks/charts/aviz-operator \
+     --version 0.1.1 -n aviz-operator-system --wait
+   ```
+
+4. Check it:
+
+   ```sh
+   kubectl -n aviz-operator-system get pods,certificates
+   kubectl -n aviz-operator-system logs deploy/aviz-operator-controller-manager | grep "ONES is reachable"
+   ```
+
+   The pod is `1/1 Running`, both certificates are `READY True`, and the log
+   line appears within a minute. If you created or changed the Secret after the
+   operator started, restart it first:
+
+   ```sh
+   kubectl -n aviz-operator-system rollout restart deploy/aviz-operator-controller-manager
+   ```
+
+5. Create a tenant and give it servers: see [Examples](#examples).
+
+The **Install** button on this page shows Helm's generic command, which
+installs the release `my-aviz-operator` into your current namespace. It works
+once cert-manager is installed and the Secret is in that namespace, and the
+notes Helm prints after the install give the deployment name to use.
+
+## ONES settings
+
+The operator reads these keys from the Secret `ones-credentials` in its own
+namespace when it starts.
+
+| Key | Required | Value |
+|---|---|---|
+| `ONES_HOST` | yes | The ONES web address without a port, such as `https://10.0.0.10`. The operator also uses port 8443 on this host. |
+| `ONES_USERNAME` | yes | The ONES user |
+| `ONES_PASSWORD` | yes | Its password |
+| `ONES_INSECURE` | no | `true` skips the certificate check: for a self-signed certificate in a lab. Not together with `ONES_CA_FILE`. |
+| `ONES_CA_FILE` | no | The CA that signed ONES's certificate: `/etc/ones-tls/ca.crt` (see below) |
+| `ONES_CLIENT_CERT_FILE`, `ONES_CLIENT_KEY_FILE` | no | A client certificate and key for mutual TLS: `/etc/ones-tls/tls.crt` and `/etc/ones-tls/tls.key` |
+| `ONES_CALL_TIMEOUT` | no | The time limit for each ONES call, such as `10m`. The default is `5m`. |
+| `ONES_SIMULATOR` | no | `true` uses a built-in ONES that keeps everything in memory, to try the operator without a fabric. The other keys are then not needed. |
+
+- A missing Secret or empty values do not stop the install. The operator starts,
+  logs `ONES is not configured`, and your objects stay not Ready until you add
+  the settings and restart it.
+- To check ONES's certificate with your own CA, put the CA in the Secret
+  `ones-tls` (add `tls.crt` and `tls.key` for mutual TLS). The chart mounts it
+  at `/etc/ones-tls`:
+
+  ```sh
+  kubectl -n aviz-operator-system create secret generic ones-tls --from-file=ca.crt
+  ```
+
+  Then set `ONES_CA_FILE=/etc/ones-tls/ca.crt` in `ones-credentials` instead
+  of `ONES_INSECURE`. The certificate must be issued for the name or address
+  in `ONES_HOST`.
+- To see which keys are set, without printing the password:
+
+  ```sh
+  kubectl -n aviz-operator-system get secret ones-credentials \
+    -o go-template='{{range $k, $v := .data}}{{$k}}{{"\n"}}{{end}}'
+  ```
+
+## Examples
+
+Each example is one file. Use your own fabric and server names, exactly as ONES
+shows them. Apply a file with `kubectl apply -f <file>` and watch the objects
+with `kubectl get ot,oga,ovp`: each shows `READY True` once ONES has applied
+it. When one does not, `kubectl describe <kind> <name>` shows ONES's answer.
+
+`tenant.yaml`: a tenant. ONES counts every GPU of an attached server against
+`maxGpusAllowed`, including on a shared server. A new tenant shows `READY False`
+(`Configuring`) until it has a server: ONES configures it then.
 
 ```yaml
 apiVersion: ones.aviznetworks.com/v1alpha1
@@ -95,8 +156,12 @@ metadata:
 spec:
   fabric: Fab101
   description: Training cluster tenant
-  maxGpusAllowed: 64
----
+  maxGpusAllowed: 32
+```
+
+`gpu-whole-server.yaml`: the tenant gets whole servers.
+
+```yaml
 apiVersion: ones.aviznetworks.com/v1alpha1
 kind: GPUAllocation
 metadata:
@@ -106,56 +171,156 @@ spec:
   scope: WholeServer
   servers:
     - name: hgx-su00-h00
+    - name: hgx-su00-h01
 ```
 
-Save it as `example.yaml`, then `kubectl apply -f example.yaml` and
-`kubectl get ot,oga`. Both objects show `READY True` once ONES has configured
-the tenant; if not, `kubectl describe tenant tenant1` shows what ONES said.
+`gpu-shared-server.yaml`: two tenants share one whole server. Create `tenant2`
+from `tenant.yaml` first.
 
-## Try it without ONES
+```yaml
+apiVersion: ones.aviznetworks.com/v1alpha1
+kind: GPUAllocation
+metadata:
+  name: tenant1-shared
+spec:
+  tenantRef: tenant1
+  servers:
+    - name: hgx-su00-h02
+      shared: true
+---
+apiVersion: ones.aviznetworks.com/v1alpha1
+kind: GPUAllocation
+metadata:
+  name: tenant2-shared
+spec:
+  tenantRef: tenant2
+  servers:
+    - name: hgx-su00-h02
+      shared: true
+```
 
-The operator has a built-in simulator that keeps everything in memory, so
-nothing reaches a real fabric. Use this Secret in step 2 instead:
+`gpu-per-gpu.yaml`: the tenant gets particular GPUs of a shared server. Another
+tenant can take the other GPUs with its own allocation for the same server.
+
+```yaml
+apiVersion: ones.aviznetworks.com/v1alpha1
+kind: GPUAllocation
+metadata:
+  name: tenant1-gpus
+spec:
+  tenantRef: tenant1
+  scope: ParticularGPU
+  servers:
+    - name: hgx-su00-h03
+      shared: true
+      scaleUnitIndex: "0"
+      gpus: [G0, G1, G2, G3]
+```
+
+`vpc-peering.yaml`: the tenant's VPC reaches the storage VPC. ONES names a
+tenant's VPC `<tenant>-<fabric>-north-south`.
+
+```yaml
+apiVersion: ones.aviznetworks.com/v1alpha1
+kind: VPCPeering
+metadata:
+  name: tenant1-storage
+spec:
+  fabric: Fab101
+  vpc: tenant1-Fab101-north-south
+  peerVpc: Fab101-Storage-VPC
+```
+
+- A GPUAllocation refers to a Tenant in its own namespace. Your objects can be
+  in any namespace.
+- Two allocations can list the same server only for different tenants, both
+  marking it `shared`, with no GPU in common. The admission webhook refuses
+  other overlaps.
+- Deleting an object removes it from ONES, unless its `deletionPolicy` is
+  `Retain`. A tenant is deleted after its allocations.
+- Every field is described in the cluster: `kubectl explain tenant.spec`,
+  `kubectl explain gpuallocation.spec.servers`, `kubectl explain vpcpeering.spec`.
+
+## Upgrade
 
 ```sh
-kubectl -n aviz-operator-system create secret generic ones-credentials \
-  --from-literal=ONES_SIMULATOR=true
+helm upgrade aviz-operator oci://ghcr.io/aviznetworks/charts/aviz-operator \
+  --version <version> -n aviz-operator-system --wait
 ```
 
-The example above then becomes `READY True` within a minute.
+The Secret and your objects stay as they are.
 
-## Without cert-manager
+## Uninstall
 
-Turn off both the webhooks and the cert-manager resources:
+1. Delete your objects while the operator is still running, so that it removes
+   them from ONES. Skip this to leave them configured in ONES.
+
+   ```sh
+   kubectl delete vpcpeerings,gpuallocations --all -A --wait
+   kubectl delete tenants --all -A --wait
+   ```
+
+2. Remove the operator:
+
+   ```sh
+   helm uninstall aviz-operator -n aviz-operator-system
+   ```
+
+3. Only to remove everything: the CRDs stay after an uninstall, so that a
+   reinstall keeps your objects. Deleting them also deletes every remaining
+   Tenant, GPUAllocation and VPCPeering in the cluster, without changing ONES.
+
+   ```sh
+   kubectl delete crd tenants.ones.aviznetworks.com gpuallocations.ones.aviznetworks.com \
+     vpcpeerings.ones.aviznetworks.com
+   kubectl delete namespace aviz-operator-system
+   ```
+
+   Keep cert-manager if other software in the cluster uses it.
+
+## Troubleshooting
+
+| Message or symptom | Fix |
+|---|---|
+| `cert-manager is required and is not installed`, or `no matches for kind "Certificate"` | Install cert-manager ([Install](#install), step 1), then run the install again. |
+| `cannot re-use a name that is still in use` | The release exists. Use `helm upgrade --install` with the name and namespace that `helm list -A` shows. |
+| `... exists and cannot be imported into the current release: invalid ownership metadata` | Objects from another install. If `kubectl get csv -A` shows `aviz-operator`, it came from OperatorHub: use that. Otherwise install with the release name and namespace the message names, or hand the CRDs to the new release with the commands below this table. |
+| The pod is not `Running`, or a certificate is not `READY` | cert-manager must be running: `kubectl -n cert-manager get pods`. Then `kubectl -n aviz-operator-system describe certificates`. |
+| `failed calling webhook` when you apply an object | The operator is not ready yet. Wait for `kubectl -n aviz-operator-system rollout status deploy/aviz-operator-controller-manager`, then apply again. |
+| The log says `ONES is not configured`, or never `ONES is reachable` | Create or fix `ones-credentials` ([ONES settings](#ones-settings)), then restart the operator. |
+| `x509: certificate signed by unknown authority`, or `certificate is valid for <name>, not <address>` | Set `ONES_CA_FILE` with the CA that signed ONES's certificate and use the certificate's name in `ONES_HOST`, or set `ONES_INSECURE=true` in a lab. Then restart the operator. |
+| An object stays `READY False` | `kubectl describe <kind> <name>` shows ONES's answer, such as an unknown server or a server that another tenant has. Fix the file and apply it again. |
+| A delete does not finish, or a namespace stays `Terminating` | The operator removes the object from ONES first, so it must be running and reach ONES: `kubectl describe` shows what ONES answered. As a last resort, `kubectl patch <kind> <name> -n <namespace> --type=merge -p '{"metadata":{"finalizers":null}}'` deletes the object from Kubernetes only and leaves it in ONES. |
+
+To hand CRDs left by another Helm release to the release you are installing,
+set its name and namespace, then run:
 
 ```sh
-helm install aviz-operator oci://ghcr.io/aviznetworks/charts/aviz-operator \
-  -n aviz-operator-system --create-namespace \
-  --set webhook.enabled=false --set certManager.enabled=false --wait
+RELEASE=aviz-operator NS=aviz-operator-system
+for c in tenants gpuallocations vpcpeerings; do
+  kubectl annotate crd $c.ones.aviznetworks.com --overwrite \
+    meta.helm.sh/release-name=$RELEASE meta.helm.sh/release-namespace=$NS
+  kubectl label crd $c.ones.aviznetworks.com --overwrite app.kubernetes.io/managed-by=Helm
+done
 ```
 
-Without the webhooks, Kubernetes no longer rejects requests that ONES would
-refuse; the operator reports them in the object's `Ready` condition instead.
+## OpenShift
+
+On OpenShift, use the Red Hat certified operator. In the web console, open
+**Operators > OperatorHub**, search for **Aviz Operator**, pick the one marked
+**Certified** and install it into `aviz-operator-system`. OperatorHub provides
+the webhook certificate, so cert-manager is not needed. Then create
+`ones-credentials` as in [Install](#install), step 2, and restart the operator.
 
 ## Main values
 
 | Value | Default | Meaning |
 |---|---|---|
 | `manager.image.repository` | `ghcr.io/aviznetworks/aviz-operator` | Operator image |
-| `manager.image.tag` | the chart's `appVersion` | Image tag |
-| `webhook.enabled` | `true` | Admission checks that reject requests ONES would refuse |
-| `certManager.enabled` | `true` | Certificates from cert-manager; set to `false` when cert-manager is not installed |
+| `manager.image.tag` | the chart's `appVersion` (`v0.1.0`) | Image tag |
+| `webhook.enabled` | `true` | Admission checks that refuse requests ONES would refuse |
+| `certManager.enabled` | `true` | Certificates from cert-manager. Keep it `true`. |
 | `metrics.enabled` | `true` | Prometheus metrics, including `aviz_operator_ones_up` |
 
-## Uninstall
-
-Delete your Tenant, GPUAllocation and VPCPeering objects first if you want
-them removed from ONES; the operator has to be running to do that. Then:
-
-```sh
-helm uninstall aviz-operator -n aviz-operator-system
-```
-
-The CRDs stay installed, and objects you did not delete keep their ONES
-configuration. See the [project README](https://github.com/AvizNetworks/aviz-operator)
-for the full documentation.
+The [project README](https://github.com/AvizNetworks/aviz-operator) has the
+full documentation.

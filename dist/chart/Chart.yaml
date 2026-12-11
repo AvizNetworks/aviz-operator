@@ -3,8 +3,8 @@ name: aviz-operator
 description: "Kubernetes operator for Aviz ONES AI fabrics: tenants, GPU allocations and VPC peerings"
 type: application
 
-version: 0.1.0
-appVersion: "0.1.0"
+version: 0.1.1
+appVersion: "v0.1.0"
 kubeVersion: ">=1.31.0-0"
 
 home: https://github.com/AvizNetworks/aviz-operator
@@ -30,11 +30,22 @@ annotations:
   artifacthub.io/license: Apache-2.0
   artifacthub.io/operator: "true"
   artifacthub.io/operatorCapabilities: Basic Install
+  artifacthub.io/changes: |
+    - kind: added
+      description: The install stops with the cert-manager install command when cert-manager is missing
+    - kind: added
+      description: After install, the notes show the release's names and whether the ones-credentials Secret exists
+    - kind: changed
+      description: Install steps that are safe to re-run, ONES settings, one example per allocation type, uninstall and troubleshooting
+    - kind: changed
+      description: Same operator as chart 0.1.0 (image v0.1.0); Red Hat certification is complete
   artifacthub.io/links: |
     - name: Source
       url: https://github.com/AvizNetworks/aviz-operator
     - name: Aviz Networks
       url: https://aviznetworks.com
+    - name: Red Hat certified operator (OpenShift)
+      url: https://catalog.redhat.com/en/software/container-stacks/detail/6b1824556cd42bf435a5c84b
   artifacthub.io/images: |
     - name: aviz-operator
       image: ghcr.io/aviznetworks/aviz-operator:v0.1.0
@@ -62,9 +73,7 @@ annotations:
       spec:
         fabric: Fab101
         description: Training cluster tenant
-        maxGpusAllowed: 64
-        shared: false
-        deletionPolicy: Delete
+        maxGpusAllowed: 32
     - apiVersion: ones.aviznetworks.com/v1alpha1
       kind: GPUAllocation
       metadata:
@@ -73,14 +82,13 @@ annotations:
         tenantRef: tenant1
         scope: WholeServer
         servers:
-        - name: hgx-su00-h00
-        - name: hgx-su00-h01
+          - name: hgx-su00-h00
+          - name: hgx-su00-h01
     - apiVersion: ones.aviznetworks.com/v1alpha1
       kind: VPCPeering
       metadata:
-        name: tenant1-storage-route-leak
+        name: tenant1-storage
       spec:
         fabric: Fab101
         vpc: tenant1-Fab101-north-south
         peerVpc: Fab101-Storage-VPC
-        deletionPolicy: Delete
