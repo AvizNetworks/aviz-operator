@@ -96,8 +96,10 @@ func (r *FabricNetworkPolicyReconciler) Reconcile(ctx context.Context, req ctrl.
 
 	// ONES can add to a policy but not replace it, so a change to the sides or
 	// rules is applied by deleting the policy and creating it again. Other
-	// spec changes, such as deletionPolicy, leave the policy alone.
-	if remote != nil && p.Status.SpecHash != "" && p.Status.SpecHash != hash {
+	// spec changes, such as deletionPolicy, leave the policy alone, as does a
+	// change that makes the spec match ONES, such as accepting rules changed
+	// in ONES.
+	if remote != nil && p.Status.SpecHash != "" && p.Status.SpecHash != hash && !inONES(want, remote) {
 		log.Info("replacing ONES network policy to apply a spec change", "fabric", fabric, "policy", name)
 		if err := r.ONES.DeleteNetworkPolicy(ctx, fabric, name); err != nil && !onesclient.IsNotFound(err) {
 			return r.onesError(ctx, p, base, fmt.Sprintf("delete network policy: %v", err))
@@ -172,6 +174,12 @@ func (r *FabricNetworkPolicyReconciler) Reconcile(ctx context.Context, req ctrl.
 
 	p.Status.ObservedGeneration = p.Generation
 	p.Status.SpecHash = hash
+	// Rules changed in ONES are reported, not put back: only a new policy
+	// could drop rules, and the traffic it allows would be cut meanwhile.
+	if onlyONES, onlySpec := ruleDiff(want.Rules, remote); len(onlyONES)+len(onlySpec) > 0 {
+		setReady(&p.Status.Conditions, p.Generation, false, reasonDrifted, driftMessage(name, onlyONES, onlySpec))
+		return ctrl.Result{RequeueAfter: resyncInterval}, r.patchStatus(ctx, p, base)
+	}
 	setReady(&p.Status.Conditions, p.Generation, true, reasonReady, "network policy exists in ONES")
 	return ctrl.Result{RequeueAfter: resyncInterval}, r.patchStatus(ctx, p, base)
 }
@@ -280,6 +288,75 @@ func specHash(req onesclient.NetworkPolicyRequest) string {
 func sameSide(remote ones.NetworkPolicySide, s onesv1alpha1.NetworkPolicyPeer) bool {
 	return strings.EqualFold(remote.Type, string(s.Type)) && remote.TenantName == s.TenantName &&
 		remote.ServiceName == s.ServiceName
+}
+
+// inONES reports whether the ONES policy already is the one asked for: the
+// same sides, endpoints and rules.
+func inONES(want onesclient.NetworkPolicyRequest, remote *ones.NetworkPolicy) bool {
+	onlyONES, onlySpec := ruleDiff(want.Rules, remote)
+	return len(onlyONES)+len(onlySpec) == 0 &&
+		sideKey(remote.Spec.Source) == sideKey(want.Source) && sideKey(remote.Spec.Destination) == sideKey(want.Destination)
+}
+
+// sideKey writes a side as text, its endpoints sorted.
+func sideKey(s ones.NetworkPolicySide) string {
+	endpoints := slices.Clone(s.Endpoints)
+	slices.Sort(endpoints)
+	return strings.ToLower(s.Type) + "/" + s.TenantName + "/" + s.ServiceName + "/" + strings.Join(endpoints, ",")
+}
+
+// ruleDiff returns, as text, the rules the ONES policy has that the request
+// lacks, and those the request has that the ONES policy lacks.
+func ruleDiff(want []onesclient.NetworkPolicyRule, remote *ones.NetworkPolicy) (onlyONES, onlySpec []string) {
+	var have []string
+	asked := make([]string, 0, len(want))
+	if remote.Spec.Traffic != nil {
+		for _, r := range remote.Spec.Traffic.Rules {
+			have = append(have, ruleString(r.Protocol, string(r.Port), string(r.SourcePort), r.Action))
+		}
+	}
+	for _, r := range want {
+		asked = append(asked, ruleString(r.Protocol, r.Port, r.SourcePort, r.Action))
+	}
+	for _, s := range have {
+		if !slices.Contains(asked, s) {
+			onlyONES = append(onlyONES, s)
+		}
+	}
+	for _, s := range asked {
+		if !slices.Contains(have, s) {
+			onlySpec = append(onlySpec, s)
+		}
+	}
+	return onlyONES, onlySpec
+}
+
+// ruleString writes a rule as text, such as "udp port 8000-8100 sourcePort
+// 53 deny". A rule without an action allows, as in ONES.
+func ruleString(protocol, port, sourcePort, action string) string {
+	s := strings.ToLower(protocol)
+	if port != "" {
+		s += " port " + port
+	}
+	if sourcePort != "" {
+		s += " sourcePort " + sourcePort
+	}
+	if action == "" {
+		action = ones.NetworkPolicyActionAllow
+	}
+	return s + " " + strings.ToLower(action)
+}
+
+// driftMessage says how the rules of the ONES policy differ from the spec.
+func driftMessage(name string, onlyONES, onlySpec []string) string {
+	msg := fmt.Sprintf("the rules of ONES network policy %q differ from the spec", name)
+	if len(onlyONES) > 0 {
+		msg += "; only in ONES: " + strings.Join(onlyONES, ", ")
+	}
+	if len(onlySpec) > 0 {
+		msg += "; only in the spec: " + strings.Join(onlySpec, ", ")
+	}
+	return msg
 }
 
 func sideString(s ones.NetworkPolicySide) string {

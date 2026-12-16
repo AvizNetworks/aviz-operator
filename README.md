@@ -123,9 +123,13 @@ Known ONES behaviour to plan for:
   a change to the source, destination or rules by deleting the ONES policy and
   creating it again. The traffic it allows is cut meanwhile; each ONES policy
   call takes from one to about ten minutes, and the operator works on up to
-  four policies at once. The operator compares the policy's source and
-  destination with ONES, not its rules: rules changed in ONES directly are not
-  put back.
+  four policies at once.
+- The operator checks the policy's rules against ONES every five minutes.
+  Rules changed in ONES directly are reported, not put back:
+  `reason=Drifted`, and the message lists the rules only in ONES and only in
+  the spec. To keep the ONES rules, add them to the spec; the operator accepts
+  that without making the policy again. To go back to the spec's rules,
+  delete the policy in ONES, and the operator creates it again.
 - ONES applies a network policy to the DPU VFs its tenants have when the
   policy is created. A VF assigned later is not covered until the policy is
   created again, for example by changing its spec.
@@ -562,7 +566,7 @@ controllers against a real ONES and **changes it**: it creates a tenant
 tenants `e2e-NNNN-a` and `e2e-NNNN-b` and checks that a network policy between
 them waits for ONES to configure them, checks ONES after each step, and
 deletes it all again (also when a step fails). With
-`ONES_TEST_POLICY_TENANTS` it also creates, changes, keeps, adopts and deletes
+`ONES_TEST_POLICY_TENANTS` it also creates, changes, drifts, keeps, adopts and deletes
 a network policy between those two configured tenants, which must have no
 policy between them; its rules need a fabric with DPUs. It takes about
 twenty minutes.

@@ -213,6 +213,31 @@ var _ = Describe("FabricNetworkPolicy controller", func() {
 		deletePolicy(p)
 	})
 
+	It("reports rules changed in ONES, and accepts a spec changed to match them", func() {
+		fakeAPI.AddTenant(policyFabric, "np-drift")
+		p := tenantPolicy("a-to-drift", npA, "np-drift")
+		p.Spec.Rules = []onesv1alpha1.NetworkPolicyRule{{Protocol: onesv1alpha1.NetworkPolicyProtocolTCP, Port: "443"}}
+		Expect(k8sClient.Create(ctx, p)).To(Succeed())
+		Eventually(readyReason(p, policyConds(p)), timeout, interval).Should(Equal(reasonReady))
+
+		fakeAPI.SetNetworkPolicyRules(policyFabric, "a-to-drift", []onesclient.NetworkPolicyRule{
+			{Protocol: ones.NetworkPolicyProtocolTCP, Port: "22", Action: ones.NetworkPolicyActionAllow}})
+		Eventually(readyReason(p, policyConds(p)), timeout, interval).Should(Equal(reasonDrifted))
+		Expect(readyCondition(p).Message).To(Equal(`the rules of ONES network policy "a-to-drift" differ from the spec; ` +
+			"only in ONES: tcp port 22 allow; only in the spec: tcp port 443 allow"))
+
+		calls := len(fakeAPI.Calls())
+		Expect(updatePolicy(p, func(p *onesv1alpha1.FabricNetworkPolicy) { p.Spec.Rules[0].Port = "22" })).To(Succeed())
+		Eventually(func() bool {
+			_ = k8sClient.Get(ctx, client.ObjectKeyFromObject(p), p)
+			return p.Status.ObservedGeneration == p.Generation && readyCondition(p).Reason == reasonReady
+		}, timeout, interval).Should(BeTrue())
+		Expect(fakeAPI.Calls()[calls:]).NotTo(ContainElement(HaveSuffix("NetworkPolicy "+policyFabric+"/a-to-drift")),
+			"the spec now matches ONES, so the policy is not made again")
+
+		deletePolicy(p)
+	})
+
 	It("rejects changing the fabric or the ONES name", func() {
 		p := tenantPolicy("immutable", npA, npB)
 		Expect(k8sClient.Create(ctx, p)).To(Succeed())

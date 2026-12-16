@@ -61,6 +61,7 @@ const (
 	reasonTenantNotReady      = "TenantNotReady"
 	reasonApplying            = "Applying"
 	reasonServerConflict      = "ServerConflict"
+	reasonDrifted             = "Drifted"
 )
 
 // Requeue intervals. Variables so tests can shorten them.

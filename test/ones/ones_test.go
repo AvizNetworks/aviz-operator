@@ -370,6 +370,22 @@ func remotePolicy(name string) *ones.NetworkPolicy {
 	return p
 }
 
+// addRuleInONES adds a rule to a tenant-to-tenant policy in ONES directly, as
+// a change made outside the operator would.
+func addRuleInONES(name, src, dst string, rule ones.NetworkPolicyRule) {
+	cfg, err := onesclient.ConfigFromEnv()
+	Expect(err).NotTo(HaveOccurred())
+	c, err := ones.NewClient(cfg.Host, ones.WithClientTimeout(cfg.CallTimeout))
+	Expect(err).NotTo(HaveOccurred())
+	_, err = c.Login(cfg.Username, cfg.Password)
+	Expect(err).NotTo(HaveOccurred())
+	_, err = ones.PatchNetworkPolicyWith(ctx, c, ones.NetworkPolicyRequest{FabricName: fabric, PolicyName: name,
+		Source:      ones.NetworkPolicySide{Type: ones.NetworkPolicyTypeTenant, TenantName: src},
+		Destination: ones.NetworkPolicySide{Type: ones.NetworkPolicyTypeTenant, TenantName: dst},
+		Rules:       []ones.NetworkPolicyRule{rule}})
+	Expect(err).NotTo(HaveOccurred())
+}
+
 // denyRule is the test policy's second rule as ONES reports it.
 var denyRule = ones.NetworkPolicyRule{Protocol: "udp", Port: "8000-8100", SourcePort: "53", Action: "deny"}
 
@@ -502,6 +518,31 @@ var _ = Describe("network policies between configured tenants", Ordered, func() 
 		Expect(remote.Spec.Traffic.Rules).To(ConsistOf(allow("8443"), denyRule))
 	})
 
+	It("reports a rule added in ONES, and accepts it into the spec without making the policy again", func() {
+		addRuleInONES(policyName(), names[0], names[1], allow("22"))
+		// The operator checks ONES every five minutes; a change to the object
+		// makes it check now.
+		updatePolicy(policy, func(p *onesv1alpha1.FabricNetworkPolicy) {
+			metav1.SetMetaDataAnnotation(&p.ObjectMeta, "e2e/checked", time.Now().Format(time.RFC3339))
+		})
+		Eventually(func(g Gomega) {
+			g.Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(policy), policy)).To(Succeed())
+			c := meta.FindStatusCondition(policy.Status.Conditions, "Ready")
+			g.Expect(c).NotTo(BeNil())
+			g.Expect(c.Reason).To(Equal("Drifted"), "Ready: %s: %s", c.Reason, c.Message)
+			g.Expect(c.Message).To(HaveSuffix("only in ONES: tcp port 22 allow"))
+		}, timeout, interval).Should(Succeed())
+
+		// Deleting and creating the policy takes minutes; accepting the rule
+		// takes one read of ONES.
+		updatePolicy(policy, func(p *onesv1alpha1.FabricNetworkPolicy) {
+			p.Spec.Rules = append(p.Spec.Rules, onesv1alpha1.NetworkPolicyRule{
+				Protocol: onesv1alpha1.NetworkPolicyProtocolTCP, Port: "22"})
+		})
+		Eventually(current(policy), time.Minute, interval).Should(Succeed())
+		Expect(remotePolicy(policyName()).Spec.Traffic.Rules).To(ConsistOf(allow("8443"), denyRule, allow("22")))
+	})
+
 	It("keeps the policy in ONES when deleted with deletionPolicy Retain", func() {
 		updatePolicy(policy, func(p *onesv1alpha1.FabricNetworkPolicy) {
 			p.Spec.DeletionPolicy = onesv1alpha1.DeletionPolicyRetain
@@ -515,6 +556,8 @@ var _ = Describe("network policies between configured tenants", Ordered, func() 
 	It("adopts the kept policy", func() {
 		policy = testPolicy(policyName(), names[0], names[1])
 		policy.Spec.Rules[0].Port = "8443"
+		policy.Spec.Rules = append(policy.Spec.Rules, onesv1alpha1.NetworkPolicyRule{
+			Protocol: onesv1alpha1.NetworkPolicyProtocolTCP, Port: "22"})
 		policy.Annotations = map[string]string{"ones.aviznetworks.com/adopt": "true"}
 		Expect(k8sClient.Create(ctx, policy)).To(Succeed())
 		Eventually(current(policy), timeout, interval).Should(Succeed())

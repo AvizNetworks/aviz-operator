@@ -479,10 +479,28 @@ func (f *Fake) GetNetworkPolicy(_ context.Context, fabric, name string) (*ones.N
 	if !ok {
 		return nil, nil
 	}
-	return &ones.NetworkPolicy{
+	np := &ones.NetworkPolicy{
 		Policy: ones.NetworkPolicyName{Name: p.Name},
 		Spec:   ones.NetworkPolicySpec{Source: p.Source, Destination: p.Destination},
-	}, nil
+	}
+	if len(p.Rules) > 0 {
+		np.Spec.Traffic = &ones.NetworkPolicyTraffic{}
+		for _, r := range p.Rules {
+			np.Spec.Traffic.Rules = append(np.Spec.Traffic.Rules, ones.NetworkPolicyRule{Protocol: r.Protocol,
+				Port: ones.NetworkPolicyPort(r.Port), SourcePort: ones.NetworkPolicyPort(r.SourcePort), Action: r.Action})
+		}
+	}
+	return np, nil
+}
+
+// SetNetworkPolicyRules changes a policy's rules, as a change made in ONES
+// would.
+func (f *Fake) SetNetworkPolicyRules(fabric, name string, rules []onesclient.NetworkPolicyRule) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	p := f.policies[key(fabric, name)]
+	p.Rules = slices.Clone(rules)
+	f.policies[key(fabric, name)] = p
 }
 
 func (f *Fake) CreateNetworkPolicy(_ context.Context, fabric string, req onesclient.NetworkPolicyRequest, _ string) error {
