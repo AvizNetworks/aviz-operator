@@ -238,13 +238,22 @@ func main() {
 		setupLog.Error(err, "Failed to create controller", "controller", "vpcpeering")
 		os.Exit(1)
 	}
+	if err := (&controller.FabricNetworkPolicyReconciler{
+		Client: mgr.GetClient(),
+		Scheme: mgr.GetScheme(),
+		ONES:   onesAPI,
+	}).SetupWithManager(mgr); err != nil {
+		setupLog.Error(err, "Failed to create controller", "controller", "fabricnetworkpolicy")
+		os.Exit(1)
+	}
 	// ENABLE_WEBHOOKS=false runs without the admission webhooks, for example
 	// with `make run`, which has no webhook certificate.
 	if os.Getenv("ENABLE_WEBHOOKS") != "false" {
 		for kind, setup := range map[string]func(ctrl.Manager) error{
-			"Tenant":        webhookv1alpha1.SetupTenantWebhookWithManager,
-			"GPUAllocation": webhookv1alpha1.SetupGPUAllocationWebhookWithManager,
-			"VPCPeering":    webhookv1alpha1.SetupVPCPeeringWebhookWithManager,
+			"Tenant":              webhookv1alpha1.SetupTenantWebhookWithManager,
+			"GPUAllocation":       webhookv1alpha1.SetupGPUAllocationWebhookWithManager,
+			"VPCPeering":          webhookv1alpha1.SetupVPCPeeringWebhookWithManager,
+			"FabricNetworkPolicy": webhookv1alpha1.SetupFabricNetworkPolicyWebhookWithManager,
 		} {
 			if err := setup(mgr); err != nil {
 				setupLog.Error(err, "Failed to create webhook", "webhook", kind)

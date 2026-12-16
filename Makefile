@@ -65,7 +65,9 @@ test: manifests generate fmt vet setup-envtest ## Run tests.
 
 # test-ones runs the operator against a real ONES and changes it: it creates a
 # test tenant, attaches ONES_TEST_SERVER (which must be free), peers the tenant
-# with ONES_TEST_PEER_VPC if set, and deletes it all again. It also needs
+# with ONES_TEST_PEER_VPC if set, makes a network policy between the two
+# configured tenants in ONES_TEST_POLICY_TENANTS if set, and deletes it all
+# again. It also needs
 # ONES_TEST_FABRIC and the usual ONES_HOST, ONES_USERNAME, ONES_PASSWORD.
 .PHONY: test-ones
 test-ones: manifests generate fmt vet setup-envtest ## Run the operator against a real ONES (changes it; see the Makefile).

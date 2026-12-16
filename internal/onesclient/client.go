@@ -51,6 +51,11 @@ type API interface {
 	AssignVF(ctx context.Context, fabric, server, vf, tenant string) (*ones.VFAssignment, error)
 	UnassignVF(ctx context.Context, fabric, server, vf string) error
 
+	// GetNetworkPolicy returns nil, nil when the policy does not exist.
+	GetNetworkPolicy(ctx context.Context, fabric, name string) (*ones.NetworkPolicy, error)
+	CreateNetworkPolicy(ctx context.Context, fabric string, req NetworkPolicyRequest, idempotencyKey string) error
+	DeleteNetworkPolicy(ctx context.Context, fabric, name string) error
+
 	// Ping checks that ONES answers and accepts the operator's login.
 	Ping(ctx context.Context) error
 }
@@ -87,7 +92,7 @@ func ConfigFromEnv() (Config, error) {
 		CAFile:         os.Getenv("ONES_CA_FILE"),
 		ClientCertFile: os.Getenv("ONES_CLIENT_CERT_FILE"),
 		ClientKeyFile:  os.Getenv("ONES_CLIENT_KEY_FILE"),
-		CallTimeout:    5 * time.Minute,
+		CallTimeout:    15 * time.Minute,
 	}
 	if v := os.Getenv("ONES_SIMULATOR"); v != "" {
 		b, err := strconv.ParseBool(v)
@@ -516,6 +521,15 @@ func (unconfigured) AssignVF(context.Context, string, string, string, string) (*
 	return nil, ErrNotConfigured
 }
 func (unconfigured) UnassignVF(context.Context, string, string, string) error {
+	return ErrNotConfigured
+}
+func (unconfigured) GetNetworkPolicy(context.Context, string, string) (*ones.NetworkPolicy, error) {
+	return nil, ErrNotConfigured
+}
+func (unconfigured) CreateNetworkPolicy(context.Context, string, NetworkPolicyRequest, string) error {
+	return ErrNotConfigured
+}
+func (unconfigured) DeleteNetworkPolicy(context.Context, string, string) error {
 	return ErrNotConfigured
 }
 func (unconfigured) Ping(context.Context) error { return ErrNotConfigured }

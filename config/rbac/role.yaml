@@ -7,6 +7,7 @@ rules:
 - apiGroups:
   - ones.aviznetworks.com
   resources:
+  - fabricnetworkpolicies
   - gpuallocations
   - tenants
   - vpcpeerings
@@ -21,6 +22,7 @@ rules:
 - apiGroups:
   - ones.aviznetworks.com
   resources:
+  - fabricnetworkpolicies/finalizers
   - gpuallocations/finalizers
   - tenants/finalizers
   - vpcpeerings/finalizers
@@ -29,6 +31,7 @@ rules:
 - apiGroups:
   - ones.aviznetworks.com
   resources:
+  - fabricnetworkpolicies/status
   - gpuallocations/status
   - tenants/status
   - vpcpeerings/status
