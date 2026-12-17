@@ -4,8 +4,9 @@ Manage Aviz ONES AI fabrics from Kubernetes. ONES tenants, GPU server
 allocations, VPC peerings and network policies become Kubernetes objects, and the operator
 creates, changes and deletes them in ONES Fabric Manager.
 
-**Chart 0.1.1 installs Aviz Operator v0.1.0**, the same operator as chart
-0.1.0, with install checks and clearer instructions. On OpenShift, install the
+**Chart 0.2.0 installs Aviz Operator v0.2.0**. It manages objects only in the
+namespaces you allow, by default the operator's own (see
+[ONES settings](#ones-settings) and [Upgrade](#upgrade)). On OpenShift, install the
 [Red Hat certified operator](https://catalog.redhat.com/en/software/container-stacks/detail/6b1824556cd42bf435a5c84b)
 from OperatorHub instead (see [OpenShift](#openshift)).
 
@@ -76,7 +77,7 @@ The commands use the release name `aviz-operator` and the namespace
 
    ```sh
    helm upgrade --install aviz-operator oci://ghcr.io/aviznetworks/charts/aviz-operator \
-     --version 0.1.1 -n aviz-operator-system --wait
+     --version 0.2.0 -n aviz-operator-system --wait
    ```
 
 4. Check it:
@@ -327,12 +328,20 @@ On OpenShift, use the Red Hat certified operator. In the web console, open
 the webhook certificate, so cert-manager is not needed. Then create
 `ones-credentials` as in [Install](#install), step 2, and restart the operator.
 
+OLM, which installs operators on OpenShift, adds the operator's resources to
+the built-in `admin`, `edit` and `view` roles, so every user who can edit a
+project can create these objects. The operator ignores them outside the
+allowed namespaces. To remove the permission, turn off OLM role aggregation
+(Red Hat's bulletin [RHSB-2026-022](https://access.redhat.com/security/vulnerabilities/RHSB-2026-022)
+for CVE-2026-133354) and grant the operator's own roles where they are wanted.
+The Helm chart does not use OLM, and no built-in role includes these resources.
+
 ## Main values
 
 | Value | Default | Meaning |
 |---|---|---|
 | `manager.image.repository` | `ghcr.io/aviznetworks/aviz-operator` | Operator image |
-| `manager.image.tag` | the chart's `appVersion` (`v0.1.0`) | Image tag |
+| `manager.image.tag` | the chart's `appVersion` (`v0.2.0`) | Image tag |
 | `webhook.enabled` | `true` | Admission checks that refuse requests ONES would refuse |
 | `certManager.enabled` | `true` | Certificates from cert-manager. Keep it `true`. |
 | `metrics.enabled` | `true` | Prometheus metrics, including `aviz_operator_ones_up` |

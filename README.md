@@ -45,7 +45,7 @@ Samples for every resource are in [`config/samples/`](config/samples/).
 
 ## What this version does
 
-Version 0.1.x manages three kinds of ONES objects from Kubernetes. Every
+Version 0.2.x manages three kinds of ONES objects from Kubernetes. Every
 resource reports a `Ready` condition with the state ONES reports.
 
 - **Tenants** (`Tenant`): creates and deletes ONES tenants on a fabric, with
@@ -70,6 +70,8 @@ resource reports a `Ready` condition with the state ONES reports.
   service, optionally only some protocols and ports. ONES configures the route
   leaks and the ACLs on the switches and DPUs. Changing the spec replaces the
   ONES policy; deleting the object removes it.
+- **Allowed namespaces**: manages objects only in the namespaces an admin
+  allows, by default its own. See [Allowed namespaces](#allowed-namespaces).
 - **Admission checks**: requests ONES would refuse, such as invalid names, a
   missing GPU quota or a server that two tenants would fight over, are rejected
   when they are applied. See [Admission checks](#admission-checks).
@@ -453,8 +455,8 @@ objects anywhere else, and the admission webhooks reject new ones.
 
 To use other namespaces, list them all in `ones-credentials`, including the
 operator's own if you use it, then restart the operator. List only namespaces
-where every user with edit rights may change the fabric: on OpenShift, OLM adds
-these resources to the built-in `admin` and `edit` roles of every project.
+where every user with edit rights may change the fabric (on OpenShift, see
+below).
 
 ```sh
 kubectl -n aviz-operator-system patch secret ones-credentials --type=merge \
@@ -467,6 +469,37 @@ kubectl -n aviz-operator-system delete pod -l control-plane=controller-manager  
 you upgrade. Objects in other namespaces stay in ONES, but the operator no
 longer updates them, and deleting one waits until its namespace is listed. The
 operator names such objects in its log when it starts.
+
+### OpenShift and other OLM installs
+
+OLM, which installs operators on OpenShift, adds the operator's resources to
+the built-in `admin`, `edit` and `view` roles. So every user who can edit a
+project can create these objects in it. The operator ignores them outside the
+allowed namespaces, but in an allowed namespace they act on ONES. This comes
+from OLM and affects every operator it installs with namespaced resources:
+Red Hat's [CVE-2026-133354](https://access.redhat.com/security/cve/cve-2026-133354).
+
+To remove the permission, a cluster admin turns off OLM role aggregation on an
+OpenShift release that has the setting (see Red Hat's bulletin
+[RHSB-2026-022](https://access.redhat.com/security/vulnerabilities/RHSB-2026-022)).
+Clusters installed with OpenShift 5.1 or later have it off already. It applies
+to every OLM operator on the cluster.
+
+```yaml
+apiVersion: operators.coreos.com/v1
+kind: OLMConfig
+metadata:
+  name: cluster
+spec:
+  features:
+    roleAggregation:
+      disable: true
+```
+
+Then grant access where it is wanted with the operator's own roles, such as
+`aviz-operator-tenant-editor-role`, bound in an allowed namespace. Installs
+with Helm or `install.yaml` do not use OLM, and no built-in role includes these
+resources.
 
 ### Simulator
 
