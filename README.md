@@ -45,7 +45,7 @@ Samples for every resource are in [`config/samples/`](config/samples/).
 
 ## What this version does
 
-Version 0.2.x manages three kinds of ONES objects from Kubernetes. Every
+Version 0.2.x manages four kinds of ONES objects from Kubernetes. Every
 resource reports a `Ready` condition with the state ONES reports.
 
 - **Tenants** (`Tenant`): creates and deletes ONES tenants on a fabric, with
