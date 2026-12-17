@@ -17,11 +17,13 @@ limitations under the License.
 package main
 
 import (
+	"context"
 	"crypto/tls"
 	"errors"
 	"flag"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"time"
 	"unicode"
@@ -30,13 +32,16 @@ import (
 	// to ensure that exec-entrypoint and run can make use of them.
 	_ "k8s.io/client-go/plugin/pkg/client/auth"
 
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
+	"sigs.k8s.io/controller-runtime/pkg/manager"
 	"sigs.k8s.io/controller-runtime/pkg/metrics/filters"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	"sigs.k8s.io/controller-runtime/pkg/webhook"
@@ -270,6 +275,22 @@ func main() {
 	}
 	// +kubebuilder:scaffold:builder
 
+	// Ignored objects keep their last status, so only the log can tell.
+	if err := mgr.Add(manager.RunnableFunc(func(ctx context.Context) error {
+		ignored, err := ignoredObjects(ctx, mgr.GetAPIReader(), namespaces)
+		if err != nil {
+			setupLog.Error(err, "Failed to look for objects outside the allowed namespaces")
+		}
+		if len(ignored) > 0 {
+			setupLog.Info("WARNING: ignoring objects outside the allowed namespaces; "+
+				"to manage them, add their namespaces to ONES_ALLOWED_NAMESPACES", "objects", ignored)
+		}
+		return nil
+	})); err != nil {
+		setupLog.Error(err, "Failed to set up the check for ignored objects")
+		os.Exit(1)
+	}
+
 	if err := mgr.AddHealthzCheck("healthz", healthz.Ping); err != nil {
 		setupLog.Error(err, "Failed to set up health check")
 		os.Exit(1)
@@ -307,4 +328,29 @@ func allowedNamespaces(ownFile string) ([]string, error) {
 		return []string{ns}, nil
 	}
 	return nil, fmt.Errorf("%s is empty: set ONES_ALLOWED_NAMESPACES", ownFile)
+}
+
+// ignoredObjects names the objects outside the allowed namespaces, such as
+// those left from version 0.1.0, which managed every namespace.
+func ignoredObjects(ctx context.Context, c client.Reader, allowed []string) ([]string, error) {
+	var ignored []string
+	for kind, list := range map[string]client.ObjectList{
+		"Tenant":        &onesv1alpha1.TenantList{},
+		"GPUAllocation": &onesv1alpha1.GPUAllocationList{},
+		"VPCPeering":    &onesv1alpha1.VPCPeeringList{},
+	} {
+		if err := c.List(ctx, list); err != nil {
+			return nil, err
+		}
+		if err := meta.EachListItem(list, func(o runtime.Object) error {
+			if obj := o.(client.Object); !slices.Contains(allowed, obj.GetNamespace()) {
+				ignored = append(ignored, fmt.Sprintf("%s %s/%s", kind, obj.GetNamespace(), obj.GetName()))
+			}
+			return nil
+		}); err != nil {
+			return nil, err
+		}
+	}
+	slices.Sort(ignored)
+	return ignored, nil
 }
