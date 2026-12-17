@@ -87,7 +87,7 @@ resource reports a `Ready` condition with the state ONES reports.
   managed in ONES. Kubernetes Services of type `LoadBalancer`, BGP, and CNI
   integration are not provided.
 - **Work with more than one ONES.** One installation manages one ONES, for
-  all namespaces of the cluster.
+  the [namespaces you allow](#allowed-namespaces).
 - **Run on Arm nodes.** The image is built for `amd64` only.
 
 Known ONES behaviour to plan for:
@@ -277,6 +277,7 @@ To find the names: a tenant's VPC is `vpc` in
 A validating webhook rejects, when an object is created or its servers
 change:
 
+- any object outside the [allowed namespaces](#allowed-namespaces);
 - a Tenant whose ONES name (`spec.tenantName`, or the object name) ONES would
   refuse: it must start with a letter, have at most 12 characters, and contain
   only letters, digits, `-` and `_`;
@@ -325,6 +326,7 @@ deployment loads them from the Secret `ones-credentials`:
 | `ONES_CLIENT_CERT_FILE`, `ONES_CLIENT_KEY_FILE` | no | PEM client certificate and key for mutual TLS, set together |
 | `ONES_CALL_TIMEOUT` | no | Timeout for each ONES call, Go duration, default `5m` |
 | `ONES_SIMULATOR` | no | `true` runs against an in-memory ONES; the other settings are not needed |
+| `ONES_ALLOWED_NAMESPACES` | no | Namespaces whose objects the operator manages, separated by commas. Default: only the operator's own. See [Allowed namespaces](#allowed-namespaces) |
 
 The operator logs in on its first call, renews the ONES token shortly before
 it expires, and logs in again if ONES rejects the session. Logins use the
@@ -347,6 +349,29 @@ Every minute the operator checks that ONES answers and accepts its login. The
 result is the metric `aviz_operator_ones_up` (1 or 0), and each change is
 logged ("ONES is reachable" / "ONES is not reachable"). It does not affect
 readiness: the controllers keep retrying while ONES is down.
+
+### Allowed namespaces
+
+The operator acts on every object with its own ONES login, so whoever can
+create a Tenant, GPUAllocation or VPCPeering in a namespace it manages controls
+the whole fabric. By default it manages only its own namespace. It ignores
+objects anywhere else, and the admission webhooks reject new ones.
+
+To use other namespaces, list them all in `ones-credentials`, including the
+operator's own if you use it, then restart the operator. List only namespaces
+where every user with edit rights may change the fabric: on OpenShift, OLM adds
+these resources to the built-in `admin` and `edit` roles of every project.
+
+```sh
+kubectl -n aviz-operator-system patch secret ones-credentials --type=merge \
+  -p '{"stringData":{"ONES_ALLOWED_NAMESPACES":"aviz-operator-system,fabric-admins"}}'
+kubectl -n aviz-operator-system delete pod -l control-plane=controller-manager   # OLM would undo a rollout restart
+```
+
+**Upgrading from 0.1.0**, which managed every namespace: run
+`kubectl get ot,oga,ovp -A` and list the namespaces you keep objects in before
+you upgrade. Objects in other namespaces stay in ONES, but the operator no
+longer updates them, and deleting one waits until its namespace is listed.
 
 ### Simulator
 
@@ -437,7 +462,7 @@ kubectl -n aviz-operator-system create secret generic ones-credentials \
   --from-literal=ONES_PASSWORD=<password> \
   --from-literal=ONES_INSECURE=true
 make deploy IMG=<registry>/aviz-operator:<tag>     # needs cert-manager; on OpenShift use make deploy-openshift
-kubectl apply -k config/samples/                  # edit the samples first
+kubectl apply -n aviz-operator-system -k config/samples/   # edit the samples first
 ```
 
 The admission webhooks need a serving certificate. `make deploy` gets it from
@@ -449,7 +474,8 @@ nothing extra is needed on OpenShift.
 `dist/install.yaml` and `dist/install-openshift.yaml`. The Secret still has to
 be created separately.
 
-To run locally against your current kubeconfig:
+To run locally against your current kubeconfig, managing the namespace `default`
+unless `ONES_ALLOWED_NAMESPACES` is set:
 
 ```sh
 make install

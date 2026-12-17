@@ -42,7 +42,7 @@ var _ = Describe("GPUAllocation Webhook", func() {
 	var validator GPUAllocationValidator
 
 	BeforeEach(func() {
-		validator = GPUAllocationValidator{Client: k8sClient}
+		validator = GPUAllocationValidator{Client: k8sClient, Namespaces: testNamespaces}
 	})
 
 	It("rejects a server another allocation on the fabric already lists", func() {
