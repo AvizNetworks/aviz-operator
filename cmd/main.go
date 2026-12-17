@@ -344,9 +344,10 @@ func allowedNamespaces(ownFile string) ([]string, error) {
 func ignoredObjects(ctx context.Context, c client.Reader, allowed []string) ([]string, error) {
 	var ignored []string
 	for kind, list := range map[string]client.ObjectList{
-		"Tenant":        &onesv1alpha1.TenantList{},
-		"GPUAllocation": &onesv1alpha1.GPUAllocationList{},
-		"VPCPeering":    &onesv1alpha1.VPCPeeringList{},
+		"Tenant":              &onesv1alpha1.TenantList{},
+		"GPUAllocation":       &onesv1alpha1.GPUAllocationList{},
+		"VPCPeering":          &onesv1alpha1.VPCPeeringList{},
+		"FabricNetworkPolicy": &onesv1alpha1.FabricNetworkPolicyList{},
 	} {
 		if err := c.List(ctx, list); err != nil {
 			return nil, err

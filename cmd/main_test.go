@@ -62,8 +62,10 @@ func TestIgnoredObjects(t *testing.T) {
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(
 		&onesv1alpha1.Tenant{ObjectMeta: in("allowed")}, &onesv1alpha1.Tenant{ObjectMeta: in("other")},
 		&onesv1alpha1.GPUAllocation{ObjectMeta: in("other")}, &onesv1alpha1.VPCPeering{ObjectMeta: in("other")},
+		&onesv1alpha1.FabricNetworkPolicy{ObjectMeta: in("other")},
 	).Build()
-	want := []string{"GPUAllocation other/blue", "Tenant other/blue", "VPCPeering other/blue"}
+	want := []string{"FabricNetworkPolicy other/blue", "GPUAllocation other/blue",
+		"Tenant other/blue", "VPCPeering other/blue"}
 	if got, err := ignoredObjects(t.Context(), c, []string{"allowed"}); err != nil || !slices.Equal(got, want) {
 		t.Errorf("got %v, %v; want %v", got, err, want)
 	}
