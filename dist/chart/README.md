@@ -115,6 +115,7 @@ namespace when it starts.
 | `ONES_CLIENT_CERT_FILE`, `ONES_CLIENT_KEY_FILE` | no | A client certificate and key for mutual TLS: `/etc/ones-tls/tls.crt` and `/etc/ones-tls/tls.key` |
 | `ONES_CALL_TIMEOUT` | no | The time limit for each ONES call, such as `10m`. The default is `5m`. |
 | `ONES_SIMULATOR` | no | `true` uses a built-in ONES that keeps everything in memory, to try the operator without a fabric. The other keys are then not needed. |
+| `ONES_ALLOWED_NAMESPACES` | no | The namespaces whose objects the operator manages, separated by commas. The default is only the operator's own namespace (see below). |
 
 - A missing Secret or empty values do not stop the install. The operator starts,
   logs `ONES is not configured`, and your objects stay not Ready until you add
@@ -130,6 +131,10 @@ namespace when it starts.
   Then set `ONES_CA_FILE=/etc/ones-tls/ca.crt` in `ones-credentials` instead
   of `ONES_INSECURE`. The certificate must be issued for the name or address
   in `ONES_HOST`.
+- Whoever can create objects in an allowed namespace controls the whole fabric
+  through the operator's ONES login. Allow only namespaces where that is
+  intended, and list the operator's own too if you use it. Objects in other
+  namespaces are refused, and existing ones are ignored.
 - To see which keys are set, without printing the password:
 
   ```sh
@@ -140,9 +145,10 @@ namespace when it starts.
 ## Examples
 
 Each example is one file. Use your own fabric and server names, exactly as ONES
-shows them. Apply a file with `kubectl apply -f <file>` and watch the objects
-with `kubectl get ot,oga,ovp`: each shows `READY True` once ONES has applied
-it. When one does not, `kubectl describe <kind> <name>` shows ONES's answer.
+shows them. Apply a file with `kubectl apply -n aviz-operator-system -f <file>` and watch
+the objects with `kubectl get ot,oga,ovp -A`: each shows `READY True` once ONES
+has applied it. When one does not, `kubectl describe <kind> <name>` with its
+namespace shows ONES's answer.
 
 `tenant.yaml`: a tenant. ONES counts every GPU of an attached server against
 `maxGpusAllowed`, including on a shared server. A new tenant shows `READY False`
@@ -231,8 +237,9 @@ spec:
   peerVpc: Fab101-Storage-VPC
 ```
 
-- A GPUAllocation refers to a Tenant in its own namespace. Your objects can be
-  in any namespace.
+- A GPUAllocation refers to a Tenant in its own namespace. To use other
+  namespaces than the operator's, set `ONES_ALLOWED_NAMESPACES`
+  ([ONES settings](#ones-settings)).
 - Two allocations can list the same server only for different tenants, both
   marking it `shared`, with no GPU in common. The admission webhook refuses
   other overlaps.
@@ -249,6 +256,11 @@ helm upgrade aviz-operator oci://ghcr.io/aviznetworks/charts/aviz-operator \
 ```
 
 The Secret and your objects stay as they are.
+
+Version 0.1.0 managed objects in every namespace; later versions manage only
+the operator's own unless you list others. Before upgrading from 0.1.0, run
+`kubectl get ot,oga,ovp -A` and put the namespaces you use in
+`ONES_ALLOWED_NAMESPACES` ([ONES settings](#ones-settings)).
 
 ## Uninstall
 
@@ -287,10 +299,11 @@ The Secret and your objects stay as they are.
 | `... exists and cannot be imported into the current release: invalid ownership metadata` | Objects from another install. If `kubectl get csv -A` shows `aviz-operator`, it came from OperatorHub: use that. Otherwise install with the release name and namespace the message names, or hand the CRDs to the new release with the commands below this table. |
 | The pod is not `Running`, or a certificate is not `READY` | cert-manager must be running: `kubectl -n cert-manager get pods`. Then `kubectl -n aviz-operator-system describe certificates`. |
 | `failed calling webhook` when you apply an object | The operator is not ready yet. Wait for `kubectl -n aviz-operator-system rollout status deploy/aviz-operator-controller-manager`, then apply again. |
+| `the operator does not manage objects in namespace ...` | Create the object in the operator's namespace, or add the namespace to `ONES_ALLOWED_NAMESPACES` ([ONES settings](#ones-settings)) and restart the operator. |
 | The log says `ONES is not configured`, or never `ONES is reachable` | Create or fix `ones-credentials` ([ONES settings](#ones-settings)), then restart the operator. |
 | `x509: certificate signed by unknown authority`, or `certificate is valid for <name>, not <address>` | Set `ONES_CA_FILE` with the CA that signed ONES's certificate and use the certificate's name in `ONES_HOST`, or set `ONES_INSECURE=true` in a lab. Then restart the operator. |
 | An object stays `READY False` | `kubectl describe <kind> <name>` shows ONES's answer, such as an unknown server or a server that another tenant has. Fix the file and apply it again. |
-| A delete does not finish, or a namespace stays `Terminating` | The operator removes the object from ONES first, so it must be running and reach ONES: `kubectl describe` shows what ONES answered. As a last resort, `kubectl patch <kind> <name> -n <namespace> --type=merge -p '{"metadata":{"finalizers":null}}'` deletes the object from Kubernetes only and leaves it in ONES. |
+| A delete does not finish, or a namespace stays `Terminating` | The operator removes the object from ONES first, so it must be running, manage that namespace (`ONES_ALLOWED_NAMESPACES`) and reach ONES: `kubectl describe` shows what ONES answered. As a last resort, `kubectl patch <kind> <name> -n <namespace> --type=merge -p '{"metadata":{"finalizers":null}}'` deletes the object from Kubernetes only and leaves it in ONES. |
 
 To hand CRDs left by another Helm release to the release you are installing,
 set its name and namespace, then run:
