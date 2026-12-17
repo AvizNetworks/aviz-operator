@@ -391,7 +391,8 @@ kubectl -n aviz-operator-system delete pod -l control-plane=controller-manager  
 **Upgrading from 0.1.0**, which managed every namespace: run
 `kubectl get ot,oga,ovp -A` and list the namespaces you keep objects in before
 you upgrade. Objects in other namespaces stay in ONES, but the operator no
-longer updates them, and deleting one waits until its namespace is listed.
+longer updates them, and deleting one waits until its namespace is listed. The
+operator names such objects in its log when it starts.
 
 ### Simulator
 

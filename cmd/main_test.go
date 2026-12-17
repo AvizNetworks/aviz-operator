@@ -21,6 +21,11 @@ import (
 	"path/filepath"
 	"slices"
 	"testing"
+
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+
+	onesv1alpha1 "github.com/aviznetworks/aviz-operator/api/v1alpha1"
 )
 
 func TestAllowedNamespaces(t *testing.T) {
@@ -49,5 +54,17 @@ func TestAllowedNamespaces(t *testing.T) {
 		if (err != nil) != (tc.want == nil) || !slices.Equal(got, tc.want) {
 			t.Errorf("ONES_ALLOWED_NAMESPACES=%q: got %v, %v; want %v", tc.setting, got, err, tc.want)
 		}
+	}
+}
+
+func TestIgnoredObjects(t *testing.T) {
+	in := func(ns string) metav1.ObjectMeta { return metav1.ObjectMeta{Namespace: ns, Name: "blue"} }
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(
+		&onesv1alpha1.Tenant{ObjectMeta: in("allowed")}, &onesv1alpha1.Tenant{ObjectMeta: in("other")},
+		&onesv1alpha1.GPUAllocation{ObjectMeta: in("other")}, &onesv1alpha1.VPCPeering{ObjectMeta: in("other")},
+	).Build()
+	want := []string{"GPUAllocation other/blue", "Tenant other/blue", "VPCPeering other/blue"}
+	if got, err := ignoredObjects(t.Context(), c, []string{"allowed"}); err != nil || !slices.Equal(got, want) {
+		t.Errorf("got %v, %v; want %v", got, err, want)
 	}
 }
