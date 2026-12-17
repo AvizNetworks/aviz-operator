@@ -54,6 +54,9 @@ type FabricNetworkPolicyValidator struct {
 
 // ValidateCreate implements admission.Validator.
 func (v *FabricNetworkPolicyValidator) ValidateCreate(ctx context.Context, p *onesv1alpha1.FabricNetworkPolicy) (admission.Warnings, error) {
+	if err := checkNamespace(p, v.Namespaces); err != nil {
+		return nil, err
+	}
 	if !onesPolicyName.MatchString(p.ONESName()) {
 		return nil, fmt.Errorf("ONES network policy name %q must have at most 24 characters, start with a letter or digit, "+
 			"and contain only letters, digits, hyphens and underscores; set spec.policyName to use another name", p.ONESName())

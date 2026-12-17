@@ -147,7 +147,7 @@ namespace when it starts.
 
 Each example is one file. Use your own fabric and server names, exactly as ONES
 shows them. Apply a file with `kubectl apply -n aviz-operator-system -f <file>` and watch
-the objects with `kubectl get ot,oga,ovp -A`: each shows `READY True` once ONES
+the objects with `kubectl get ot,oga,ovp,onp -A`: each shows `READY True` once ONES
 has applied it. When one does not, `kubectl describe <kind> <name>` with its
 namespace shows ONES's answer.
 

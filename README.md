@@ -447,8 +447,8 @@ readiness: the controllers keep retrying while ONES is down.
 ### Allowed namespaces
 
 The operator acts on every object with its own ONES login, so whoever can
-create a Tenant, GPUAllocation or VPCPeering in a namespace it manages controls
-the whole fabric. By default it manages only its own namespace. It ignores
+create a Tenant, GPUAllocation, VPCPeering or FabricNetworkPolicy in a namespace
+it manages controls the whole fabric. By default it manages only its own namespace. It ignores
 objects anywhere else, and the admission webhooks reject new ones.
 
 To use other namespaces, list them all in `ones-credentials`, including the
