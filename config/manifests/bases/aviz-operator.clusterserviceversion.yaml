@@ -51,6 +51,12 @@ spec:
     Whoever can create objects in a listed namespace controls the fabric. When
     upgrading from 0.1.0, which managed every namespace, set this first.
 
+    OLM adds these resources to the built-in admin, edit and view roles, so
+    every user who can edit a project can create them; the operator ignores
+    them outside the allowed namespaces. To remove that permission, turn off
+    OLM role aggregation as in Red Hat's bulletin RHSB-2026-022
+    (CVE-2026-133354), and grant the operator's own roles where they are wanted.
+
     If the ONES certificate is signed by a private or self-signed CA, put that
     CA in the Secret `ones-tls` as `ca.crt` and set
     ONES_CA_FILE=/etc/ones-tls/ca.crt in `ones-credentials`, so the certificate
