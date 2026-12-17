@@ -29,9 +29,10 @@ import (
 )
 
 // SetupFabricNetworkPolicyWebhookWithManager registers the webhook for FabricNetworkPolicy in the manager.
-func SetupFabricNetworkPolicyWebhookWithManager(mgr ctrl.Manager) error {
+// It accepts objects in the given namespaces only.
+func SetupFabricNetworkPolicyWebhookWithManager(mgr ctrl.Manager, namespaces []string) error {
 	return ctrl.NewWebhookManagedBy(mgr, &onesv1alpha1.FabricNetworkPolicy{}).
-		WithValidator(&FabricNetworkPolicyValidator{Client: mgr.GetAPIReader()}).
+		WithValidator(&FabricNetworkPolicyValidator{Client: mgr.GetAPIReader(), Namespaces: namespaces}).
 		Complete()
 }
 
@@ -47,6 +48,8 @@ var onesPolicyName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,23}$`)
 // too.
 type FabricNetworkPolicyValidator struct {
 	Client client.Reader
+	// Namespaces are those the operator manages objects in.
+	Namespaces []string
 }
 
 // ValidateCreate implements admission.Validator.

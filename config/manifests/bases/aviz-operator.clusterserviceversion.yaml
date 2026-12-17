@@ -51,6 +51,11 @@ spec:
     ONES_HOST, ONES_USERNAME and ONES_PASSWORD. The operator installs without
     it and reports the missing settings; restart it after creating the Secret.
 
+    The operator manages objects in its own namespace only. To use others, list
+    them in `ones-credentials` as ONES_ALLOWED_NAMESPACES, separated by commas.
+    Whoever can create objects in a listed namespace controls the fabric. When
+    upgrading from 0.1.0, which managed every namespace, set this first.
+
     If the ONES certificate is signed by a private or self-signed CA, put that
     CA in the Secret `ones-tls` as `ca.crt` and set
     ONES_CA_FILE=/etc/ones-tls/ca.crt in `ones-credentials`, so the certificate

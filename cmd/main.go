@@ -20,8 +20,11 @@ import (
 	"crypto/tls"
 	"errors"
 	"flag"
+	"fmt"
 	"os"
+	"strings"
 	"time"
+	"unicode"
 
 	// Import all Kubernetes client auth plugins (e.g. Azure, GCP, OIDC, etc.)
 	// to ensure that exec-entrypoint and run can make use of them.
@@ -31,6 +34,7 @@ import (
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
 	"sigs.k8s.io/controller-runtime/pkg/metrics/filters"
@@ -163,8 +167,20 @@ func main() {
 		metricsServerOptions.KeyName = metricsCertKey
 	}
 
+	namespaces, err := allowedNamespaces(ownNamespaceFile)
+	if err != nil {
+		setupLog.Error(err, "Failed to find the allowed namespaces")
+		os.Exit(1)
+	}
+	setupLog.Info("Managing objects in the allowed namespaces only", "namespaces", namespaces)
+	watched := make(map[string]cache.Config, len(namespaces))
+	for _, ns := range namespaces {
+		watched[ns] = cache.Config{}
+	}
+
 	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), ctrl.Options{
 		Scheme:                 scheme,
+		Cache:                  cache.Options{DefaultNamespaces: watched},
 		Metrics:                metricsServerOptions,
 		WebhookServer:          webhookServer,
 		HealthProbeBindAddress: probeAddr,
@@ -249,13 +265,13 @@ func main() {
 	// ENABLE_WEBHOOKS=false runs without the admission webhooks, for example
 	// with `make run`, which has no webhook certificate.
 	if os.Getenv("ENABLE_WEBHOOKS") != "false" {
-		for kind, setup := range map[string]func(ctrl.Manager) error{
+		for kind, setup := range map[string]func(ctrl.Manager, []string) error{
 			"Tenant":              webhookv1alpha1.SetupTenantWebhookWithManager,
 			"GPUAllocation":       webhookv1alpha1.SetupGPUAllocationWebhookWithManager,
 			"VPCPeering":          webhookv1alpha1.SetupVPCPeeringWebhookWithManager,
 			"FabricNetworkPolicy": webhookv1alpha1.SetupFabricNetworkPolicyWebhookWithManager,
 		} {
-			if err := setup(mgr); err != nil {
+			if err := setup(mgr, namespaces); err != nil {
 				setupLog.Error(err, "Failed to create webhook", "webhook", kind)
 				os.Exit(1)
 			}
@@ -277,4 +293,27 @@ func main() {
 		setupLog.Error(err, "Failed to run manager")
 		os.Exit(1)
 	}
+}
+
+// ownNamespaceFile is where Kubernetes tells a pod its namespace.
+const ownNamespaceFile = "/var/run/secrets/kubernetes.io/serviceaccount/namespace"
+
+// allowedNamespaces returns the namespaces whose objects the operator manages:
+// those ONES_ALLOWED_NAMESPACES lists, or else only the operator's own. The
+// operator acts on every object with its own ONES login, so whoever can create
+// objects in these namespaces controls the fabric. The result is never empty,
+// which the manager's cache would take as all namespaces.
+func allowedNamespaces(ownFile string) ([]string, error) {
+	separator := func(r rune) bool { return r == ',' || unicode.IsSpace(r) }
+	if listed := strings.FieldsFunc(os.Getenv("ONES_ALLOWED_NAMESPACES"), separator); len(listed) > 0 {
+		return listed, nil
+	}
+	own, err := os.ReadFile(ownFile)
+	if err != nil {
+		return nil, fmt.Errorf("outside a cluster, set ONES_ALLOWED_NAMESPACES: %w", err)
+	}
+	if ns := strings.TrimSpace(string(own)); ns != "" {
+		return []string{ns}, nil
+	}
+	return nil, fmt.Errorf("%s is empty: set ONES_ALLOWED_NAMESPACES", ownFile)
 }

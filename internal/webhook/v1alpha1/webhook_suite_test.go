@@ -109,16 +109,16 @@ var _ = BeforeSuite(func() {
 	})
 	Expect(err).NotTo(HaveOccurred())
 
-	err = SetupTenantWebhookWithManager(mgr)
+	err = SetupTenantWebhookWithManager(mgr, testNamespaces)
 	Expect(err).NotTo(HaveOccurred())
 
-	err = SetupGPUAllocationWebhookWithManager(mgr)
+	err = SetupGPUAllocationWebhookWithManager(mgr, testNamespaces)
 	Expect(err).NotTo(HaveOccurred())
 
-	err = SetupVPCPeeringWebhookWithManager(mgr)
+	err = SetupVPCPeeringWebhookWithManager(mgr, testNamespaces)
 	Expect(err).NotTo(HaveOccurred())
 
-	err = SetupFabricNetworkPolicyWebhookWithManager(mgr)
+	err = SetupFabricNetworkPolicyWebhookWithManager(mgr, testNamespaces)
 	Expect(err).NotTo(HaveOccurred())
 
 	// +kubebuilder:scaffold:webhook

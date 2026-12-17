@@ -45,7 +45,7 @@ var _ = Describe("FabricNetworkPolicy Webhook", func() {
 	var validator FabricNetworkPolicyValidator
 
 	BeforeEach(func() {
-		validator = FabricNetworkPolicyValidator{Client: k8sClient}
+		validator = FabricNetworkPolicyValidator{Client: k8sClient, Namespaces: testNamespaces}
 		ensureNamespace(otherNamespace)
 	})
 
