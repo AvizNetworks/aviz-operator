@@ -119,7 +119,7 @@ var _ = BeforeSuite(func() {
 	Expect(err).NotTo(HaveOccurred())
 	c, s := mgr.GetClient(), mgr.GetScheme()
 	Expect((&controller.TenantReconciler{Client: c, Scheme: s, ONES: onesAPI}).SetupWithManager(mgr)).To(Succeed())
-	Expect((&controller.GPUAllocationReconciler{Client: c, Scheme: s, ONES: onesAPI}).SetupWithManager(mgr)).To(Succeed())
+	Expect((&controller.GPUAllocationReconciler{Client: c, APIReader: mgr.GetAPIReader(), Scheme: s, ONES: onesAPI}).SetupWithManager(mgr)).To(Succeed())
 	Expect((&controller.VPCPeeringReconciler{Client: c, Scheme: s, ONES: onesAPI}).SetupWithManager(mgr)).To(Succeed())
 	mgrDone = make(chan struct{})
 	go func() {

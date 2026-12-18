@@ -49,7 +49,7 @@ spec:
     The operator manages objects in its own namespace only. To use others, list
     them in `ones-credentials` as ONES_ALLOWED_NAMESPACES, separated by commas.
     Whoever can create objects in a listed namespace controls the fabric. When
-    upgrading from 0.1.0, which managed every namespace, set this first.
+    upgrading from operator v0.1.0, which managed every namespace, set this first.
 
     OLM adds these resources to the built-in admin, edit and view roles, so
     every user who can edit a project can create them; the operator ignores

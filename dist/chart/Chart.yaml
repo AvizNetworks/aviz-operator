@@ -32,7 +32,7 @@ annotations:
   artifacthub.io/operatorCapabilities: Basic Install
   artifacthub.io/changes: |
     - kind: changed
-      description: The operator manages objects only in its own namespace, or in those listed in ONES_ALLOWED_NAMESPACES; list the namespaces in use before upgrading from 0.1.0
+      description: The operator manages objects only in its own namespace, or in those listed in ONES_ALLOWED_NAMESPACES; list the namespaces in use before upgrading from operator v0.1.0 (charts 0.1.0 and 0.1.1)
     - kind: added
       description: At startup, the log names objects that are ignored because their namespace is not allowed
     - kind: security

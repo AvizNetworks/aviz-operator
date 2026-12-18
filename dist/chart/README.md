@@ -240,7 +240,9 @@ spec:
 
 - A GPUAllocation refers to a Tenant in its own namespace. To use other
   namespaces than the operator's, set `ONES_ALLOWED_NAMESPACES`
-  ([ONES settings](#ones-settings)).
+  ([ONES settings](#ones-settings)). Create each namespace before you list
+  it, and keep it while it is listed: on OpenShift any user can create a
+  project with an unused name and becomes its admin.
 - Two allocations can list the same server only for different tenants, both
   marking it `shared`, with no GPU in common. The admission webhook refuses
   other overlaps.
@@ -258,20 +260,26 @@ helm upgrade aviz-operator oci://ghcr.io/aviznetworks/charts/aviz-operator \
 
 The Secret and your objects stay as they are.
 
-Version 0.1.0 managed objects in every namespace; later versions manage only
-the operator's own unless you list others. Before upgrading from 0.1.0, run
+Operator v0.1.0 (charts 0.1.0 and 0.1.1) managed objects in every namespace;
+later versions manage only the operator's own unless you list others. Before
+upgrading from it, run
 `kubectl get ot,oga,ovp -A` and put the namespaces you use in
 `ONES_ALLOWED_NAMESPACES` ([ONES settings](#ones-settings)).
 
 ## Uninstall
 
 1. Delete your objects while the operator is still running, so that it removes
-   them from ONES. Skip this to leave them configured in ONES.
+   them from ONES. Skip this to leave them configured in ONES. Run this in each
+   namespace the operator manages:
 
    ```sh
-   kubectl delete vpcpeerings,gpuallocations --all -A --wait
-   kubectl delete tenants --all -A --wait
+   kubectl delete vpcpeerings,gpuallocations --all -n <namespace> --wait
+   kubectl delete tenants --all -n <namespace> --wait
    ```
+
+   A delete in any other namespace waits forever, because the operator ignores
+   it. List that namespace first, or remove the object's finalizer, which
+   leaves it configured in ONES.
 
 2. Remove the operator:
 
