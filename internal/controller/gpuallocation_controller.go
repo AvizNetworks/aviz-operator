@@ -46,8 +46,11 @@ import (
 // detached.
 type GPUAllocationReconciler struct {
 	client.Client
-	Scheme *runtime.Scheme
-	ONES   onesclient.API
+	// APIReader reads every namespace. The cache behind Client holds only the
+	// allowed ones.
+	APIReader client.Reader
+	Scheme    *runtime.Scheme
+	ONES      onesclient.API
 }
 
 // +kubebuilder:rbac:groups=ones.aviznetworks.com,resources=gpuallocations,verbs=get;list;watch;create;update;patch;delete
@@ -319,9 +322,11 @@ func (r *GPUAllocationReconciler) modifyGPUs(ctx context.Context, fabric, tenant
 // The webhook rejects such a pair, but not when it was unreachable or when the
 // other allocation's Tenant did not exist yet. The allocation that attached
 // the server first keeps it, otherwise the older one; the other waits.
+// Allocations in namespaces the operator ignores count too: their servers stay
+// attached in ONES.
 func (r *GPUAllocationReconciler) conflict(ctx context.Context, alloc *onesv1alpha1.GPUAllocation, fabric, tname string) (string, error) {
 	var list onesv1alpha1.GPUAllocationList
-	if err := r.List(ctx, &list); err != nil {
+	if err := r.APIReader.List(ctx, &list); err != nil {
 		return "", err
 	}
 	for i := range list.Items {
@@ -332,7 +337,7 @@ func (r *GPUAllocationReconciler) conflict(ctx context.Context, alloc *onesv1alp
 		oFabric, oTenant := o.Status.Fabric, o.Status.TenantName
 		if oFabric == "" {
 			var t onesv1alpha1.Tenant
-			if err := r.Get(ctx, client.ObjectKey{Namespace: o.Namespace, Name: o.Spec.TenantRef}, &t); err != nil {
+			if err := r.APIReader.Get(ctx, client.ObjectKey{Namespace: o.Namespace, Name: o.Spec.TenantRef}, &t); err != nil {
 				if apierrors.IsNotFound(err) {
 					continue
 				}
