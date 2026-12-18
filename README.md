@@ -126,7 +126,8 @@ Known ONES behaviour to plan for:
   creating it again. The traffic it allows is cut meanwhile; each ONES policy
   call takes from one to about ten minutes, and the operator works on up to
   four policies at once.
-- The operator checks the policy's rules against ONES every five minutes.
+- The operator checks the policy's rules against ONES every five minutes, or
+  as often as `ONES_RESYNC_INTERVAL` says.
   Rules changed in ONES directly are reported, not put back:
   `reason=Drifted`, and the message lists the rules only in ONES and only in
   the spec. To keep the ONES rules, add them to the spec; the operator accepts
@@ -421,6 +422,7 @@ deployment loads them from the Secret `ones-credentials`:
 | `ONES_CA_FILE` | no | PEM CA bundle to verify ONES against, instead of the system roots. Not with `ONES_INSECURE` |
 | `ONES_CLIENT_CERT_FILE`, `ONES_CLIENT_KEY_FILE` | no | PEM client certificate and key for mutual TLS, set together |
 | `ONES_CALL_TIMEOUT` | no | Timeout for each ONES call, Go duration, default `15m` |
+| `ONES_RESYNC_INTERVAL` | no | How often each Ready object is checked against ONES, Go duration, default `5m`, at least `30s` |
 | `ONES_SIMULATOR` | no | `true` runs against an in-memory ONES; the other settings are not needed |
 | `ONES_ALLOWED_NAMESPACES` | no | Namespaces whose objects the operator manages, separated by commas. Default: only the operator's own. See [Allowed namespaces](#allowed-namespaces) |
 

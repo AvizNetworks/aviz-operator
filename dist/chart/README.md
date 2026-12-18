@@ -116,6 +116,7 @@ namespace when it starts.
 | `ONES_CA_FILE` | no | The CA that signed ONES's certificate: `/etc/ones-tls/ca.crt` (see below) |
 | `ONES_CLIENT_CERT_FILE`, `ONES_CLIENT_KEY_FILE` | no | A client certificate and key for mutual TLS: `/etc/ones-tls/tls.crt` and `/etc/ones-tls/tls.key` |
 | `ONES_CALL_TIMEOUT` | no | The time limit for each ONES call, such as `20m`. The default is `15m`. |
+| `ONES_RESYNC_INTERVAL` | no | How often the operator checks each Ready object against ONES, such as `1m`. The default is `5m`; the minimum is `30s`. |
 | `ONES_SIMULATOR` | no | `true` uses a built-in ONES that keeps everything in memory, to try the operator without a fabric. The other keys are then not needed. |
 | `ONES_ALLOWED_NAMESPACES` | no | The namespaces whose objects the operator manages, separated by commas. The default is only the operator's own namespace (see below). |
 
