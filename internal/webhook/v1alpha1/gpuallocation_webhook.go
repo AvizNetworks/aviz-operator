@@ -29,11 +29,12 @@ import (
 )
 
 // SetupGPUAllocationWebhookWithManager registers the webhook for GPUAllocation in the manager.
-func SetupGPUAllocationWebhookWithManager(mgr ctrl.Manager) error {
+// It accepts objects in the given namespaces only.
+func SetupGPUAllocationWebhookWithManager(mgr ctrl.Manager, namespaces []string) error {
 	return ctrl.NewWebhookManagedBy(mgr, &onesv1alpha1.GPUAllocation{}).
 		// The API reader, not the cache: it is current, and works before the
 		// cache has started.
-		WithValidator(&GPUAllocationValidator{Client: mgr.GetAPIReader()}).
+		WithValidator(&GPUAllocationValidator{Client: mgr.GetAPIReader(), Namespaces: namespaces}).
 		Complete()
 }
 
@@ -49,6 +50,8 @@ func SetupGPUAllocationWebhookWithManager(mgr ctrl.Manager) error {
 // tenants, both marking it shared, with no GPU in common.
 type GPUAllocationValidator struct {
 	Client client.Reader
+	// Namespaces are those the operator manages objects in.
+	Namespaces []string
 }
 
 // ValidateCreate implements admission.Validator.
@@ -71,6 +74,9 @@ func (v *GPUAllocationValidator) ValidateDelete(context.Context, *onesv1alpha1.G
 }
 
 func (v *GPUAllocationValidator) validate(ctx context.Context, a *onesv1alpha1.GPUAllocation) (admission.Warnings, error) {
+	if err := checkNamespace(a, v.Namespaces); err != nil {
+		return nil, err
+	}
 	// One List rather than a Get per allocation, so that the check stays well
 	// inside the webhook timeout with many allocations.
 	var tenants onesv1alpha1.TenantList
