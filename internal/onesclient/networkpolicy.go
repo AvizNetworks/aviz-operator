@@ -19,6 +19,7 @@ package onesclient
 import (
 	"context"
 	"errors"
+	"fmt"
 
 	"github.com/aviznetworks/ones-gfx-sdk/ones-gfx-sdk-go/ones"
 )
@@ -58,8 +59,11 @@ func (o *Client) GetNetworkPolicy(ctx context.Context, fabric, name string) (*on
 		}
 		return nil, nil
 	}
-	if err != nil || l == nil {
+	if err != nil {
 		return nil, err
+	}
+	if l == nil {
+		return nil, fmt.Errorf("ONES answered the network policy list for %s with no content", fabric)
 	}
 	for i := range l.Policies {
 		if l.Policies[i].Policy.Name == name {

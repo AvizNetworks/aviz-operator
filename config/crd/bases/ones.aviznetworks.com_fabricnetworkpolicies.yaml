@@ -129,7 +129,8 @@ spec:
               rules:
                 description: |-
                   Rules limit the traffic the policy allows or denies. Without rules the
-                  policy allows all traffic from source to destination.
+                  policy allows all traffic from source to destination. ONES refuses a
+                  rule that repeats another.
                 items:
                   description: |-
                     NetworkPolicyRule matches traffic by protocol and port, and allows or denies
@@ -179,6 +180,9 @@ spec:
                 maxItems: 64
                 type: array
                 x-kubernetes-list-type: atomic
+                x-kubernetes-validations:
+                - message: rules must not repeat
+                  rule: self.all(r, self.exists_one(o, o == r))
               source:
                 description: Source is the side the traffic comes from.
                 properties:

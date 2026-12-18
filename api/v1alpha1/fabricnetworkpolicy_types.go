@@ -49,8 +49,10 @@ type FabricNetworkPolicySpec struct {
 	Destination NetworkPolicyPeer `json:"destination"`
 
 	// Rules limit the traffic the policy allows or denies. Without rules the
-	// policy allows all traffic from source to destination.
+	// policy allows all traffic from source to destination. ONES refuses a
+	// rule that repeats another.
 	// +kubebuilder:validation:MaxItems=64
+	// +kubebuilder:validation:XValidation:rule="self.all(r, self.exists_one(o, o == r))",message="rules must not repeat"
 	// +listType=atomic
 	// +optional
 	Rules []NetworkPolicyRule `json:"rules,omitempty"`

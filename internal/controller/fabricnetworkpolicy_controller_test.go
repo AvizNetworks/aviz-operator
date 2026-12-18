@@ -173,6 +173,30 @@ var _ = Describe("FabricNetworkPolicy controller", func() {
 		deletePolicy(p)
 	})
 
+	It("keeps the ONES policy through a rule change until ONES has configured its tenants", func() {
+		fakeAPI.AddTenant(policyFabric, "np-d")
+		p := tenantPolicy("a-to-d", npA, "np-d")
+		p.Spec.Rules = []onesv1alpha1.NetworkPolicyRule{{Protocol: onesv1alpha1.NetworkPolicyProtocolTCP, Port: "80"}}
+		Expect(k8sClient.Create(ctx, p)).To(Succeed())
+		Eventually(readyReason(p, policyConds(p)), timeout, interval).Should(Equal(reasonReady))
+
+		fakeAPI.SetConfigStatus(ones.ConfigStatusInProgress)
+		fakeAPI.AddTenant(policyFabric, "np-d")
+		fakeAPI.SetConfigStatus(ones.ConfigStatusPass)
+		Expect(updatePolicy(p, func(p *onesv1alpha1.FabricNetworkPolicy) { p.Spec.Rules[0].Port = "443" })).To(Succeed())
+		Eventually(readyReason(p, policyConds(p)), timeout, interval).Should(Equal(reasonTenantNotReady))
+		got, ok := fakeAPI.NetworkPolicy(policyFabric, "a-to-d")
+		Expect(ok).To(BeTrue(), "the policy stays while the change waits")
+		Expect(got.Rules).To(Equal([]onesclient.NetworkPolicyRule{{Protocol: ones.NetworkPolicyProtocolTCP, Port: "80", Action: ones.NetworkPolicyActionAllow}}))
+
+		fakeAPI.AddTenant(policyFabric, "np-d") // now configured
+		Eventually(func() []onesclient.NetworkPolicyRule {
+			got, _ := fakeAPI.NetworkPolicy(policyFabric, "a-to-d")
+			return got.Rules
+		}, timeout, interval).Should(Equal([]onesclient.NetworkPolicyRule{{Protocol: ones.NetworkPolicyProtocolTCP, Port: "443", Action: ones.NetworkPolicyActionAllow}}))
+		deletePolicy(p)
+	})
+
 	It("applies a rule change by creating the policy again, and a deletionPolicy change without", func() {
 		p := tenantPolicy("a-to-c", npA, npC)
 		p.Spec.Rules = []onesv1alpha1.NetworkPolicyRule{{Protocol: onesv1alpha1.NetworkPolicyProtocolTCP, Port: "80"}}
@@ -183,7 +207,7 @@ var _ = Describe("FabricNetworkPolicy controller", func() {
 		Eventually(func() []onesclient.NetworkPolicyRule {
 			got, _ := fakeAPI.NetworkPolicy(policyFabric, "a-to-c")
 			return got.Rules
-		}, timeout, interval).Should(Equal([]onesclient.NetworkPolicyRule{{Protocol: "tcp", Port: "443", Action: "allow"}}))
+		}, timeout, interval).Should(Equal([]onesclient.NetworkPolicyRule{{Protocol: ones.NetworkPolicyProtocolTCP, Port: "443", Action: ones.NetworkPolicyActionAllow}}))
 		Eventually(func() bool {
 			_ = k8sClient.Get(ctx, client.ObjectKeyFromObject(p), p)
 			return p.Status.ObservedGeneration == p.Generation && isTrue(p.Status.Conditions, conditionReady)
@@ -271,18 +295,19 @@ var _ = Describe("FabricNetworkPolicy controller", func() {
 		Expect(ok).To(BeFalse())
 	})
 
-	It("flags an adopted policy that joins other tenants", func() {
+	It("flags an adopted policy that joins other tenants, and leaves it in ONES when deleted", func() {
 		Expect(fakeAPI.CreateNetworkPolicy(ctx, policyFabric, onesclient.NetworkPolicyRequest{Name: "other",
 			Source:      ones.NetworkPolicySide{Type: ones.NetworkPolicyTypeTenant, TenantName: npC},
 			Destination: ones.NetworkPolicySide{Type: ones.NetworkPolicyTypeTenant, TenantName: npA}}, "")).To(Succeed())
 		p := tenantPolicy("other", npC, npB)
 		p.Annotations = map[string]string{adoptAnnotation: annotationTrue}
-		p.Spec.DeletionPolicy = onesv1alpha1.DeletionPolicyRetain
 		Expect(k8sClient.Create(ctx, p)).To(Succeed())
 		Eventually(readyReason(p, policyConds(p)), timeout, interval).Should(Equal(reasonInvalidSpec))
 		Expect(readyCondition(p).Message).To(ContainSubstring("joins tenant np-c and tenant np-a"))
 
 		deletePolicy(p)
+		_, ok := fakeAPI.NetworkPolicy(policyFabric, "other")
+		Expect(ok).To(BeTrue(), "deletionPolicy Delete removes only a policy that joins the object's own sides")
 		Expect(fakeAPI.DeleteNetworkPolicy(ctx, policyFabric, "other")).To(Succeed())
 	})
 

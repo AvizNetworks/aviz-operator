@@ -99,7 +99,17 @@ func (r *FabricNetworkPolicyReconciler) Reconcile(ctx context.Context, req ctrl.
 	// spec changes, such as deletionPolicy, leave the policy alone, as does a
 	// change that makes the spec match ONES, such as accepting rules changed
 	// in ONES.
-	if remote != nil && p.Status.SpecHash != "" && p.Status.SpecHash != hash && !inONES(want, remote) {
+	replace := remote != nil && p.Status.SpecHash != "" && p.Status.SpecHash != hash && !inONES(want, remote)
+
+	// Check the tenants before deleting anything, so that a create ONES would
+	// refuse does not cost the policy it has.
+	if remote == nil || replace {
+		if res, wait, err := r.waitForTenants(ctx, p, base, fabric); wait {
+			return res, err
+		}
+	}
+
+	if replace {
 		log.Info("replacing ONES network policy to apply a spec change", "fabric", fabric, "policy", name)
 		if err := r.ONES.DeleteNetworkPolicy(ctx, fabric, name); err != nil && !onesclient.IsNotFound(err) {
 			return r.onesError(ctx, p, base, fmt.Sprintf("delete network policy: %v", err))
@@ -108,37 +118,22 @@ func (r *FabricNetworkPolicyReconciler) Reconcile(ctx context.Context, req ctrl.
 	}
 
 	if remote == nil {
-		for _, t := range policyTenants(p) {
-			tenant, err := r.ONES.GetTenant(ctx, fabric, t)
-			if err != nil {
-				return r.onesError(ctx, p, base, fmt.Sprintf("get tenant: %v", err))
-			}
-			if tenant == nil {
-				setReady(&p.Status.Conditions, p.Generation, false, reasonTenantNotFound,
-					fmt.Sprintf("ONES has no tenant %q on fabric %q", t, fabric))
-				return ctrl.Result{RequeueAfter: pollInterval}, r.patchStatus(ctx, p, base)
-			}
-			// ONES cannot join a tenant it has not configured on the fabric,
-			// which it does once the tenant first has servers; it fails the
-			// create meanwhile.
-			if tenant.ConfigStatus == ones.ConfigStatusNotStarted {
-				setReady(&p.Status.Conditions, p.Generation, false, reasonTenantNotReady,
-					fmt.Sprintf("ONES has not configured tenant %q on fabric %q yet; it does once the tenant has servers", t, fabric))
-				return ctrl.Result{RequeueAfter: pollInterval}, r.patchStatus(ctx, p, base)
-			}
-		}
 		if err := r.markCreateRequested(ctx, p); err != nil {
 			return ctrl.Result{}, err
 		}
 		base = p.DeepCopy()
 		// Record what is asked for before asking, so that a create that times
-		// out after ONES made the policy is not taken for a stale one.
-		p.Status.SpecHash = hash
-		setReady(&p.Status.Conditions, p.Generation, false, reasonCreating, "creating the ONES network policy")
-		if err := r.patchStatus(ctx, p, base); err != nil {
-			return ctrl.Result{}, err
+		// out after ONES made the policy is not taken for a stale one. Only
+		// when it changes: every status write starts the next pass at once,
+		// which would skip the wait between retries of a failing create.
+		if p.Status.SpecHash != hash {
+			p.Status.SpecHash = hash
+			setReady(&p.Status.Conditions, p.Generation, false, reasonCreating, "creating the ONES network policy")
+			if err := r.patchStatus(ctx, p, base); err != nil {
+				return ctrl.Result{}, err
+			}
+			base = p.DeepCopy()
 		}
-		base = p.DeepCopy()
 
 		log.Info("creating ONES network policy", "fabric", fabric, "policy", name)
 		key := fmt.Sprintf("k8s-networkpolicy-%s-%d", p.UID, p.Generation)
@@ -196,7 +191,9 @@ func (r *FabricNetworkPolicyReconciler) reconcileDelete(ctx context.Context, p, 
 		if err != nil && !onesclient.IsNetworkPoliciesUnsupported(err) {
 			return r.onesError(ctx, p, base, fmt.Sprintf("get network policy: %v", err))
 		}
-		if remote != nil {
+		// A policy of this name that joins other sides is not this object's,
+		// such as an adopted one reported as joining other tenants; it stays.
+		if remote != nil && sameSide(remote.Spec.Source, p.Spec.Source) && sameSide(remote.Spec.Destination, p.Spec.Destination) {
 			logf.FromContext(ctx).Info("deleting ONES network policy", "fabric", fabric, "policy", name)
 			if err := r.ONES.DeleteNetworkPolicy(ctx, fabric, name); err != nil && !onesclient.IsNotFound(err) {
 				return r.onesError(ctx, p, base, fmt.Sprintf("delete network policy: %v", err))
@@ -237,6 +234,41 @@ func (r *FabricNetworkPolicyReconciler) patchStatus(ctx context.Context, p, base
 		return nil
 	}
 	return err
+}
+
+// waitForTenants reports wait when a tenant the policy names is missing in
+// ONES or not configured yet, with the result to return. ONES cannot join a
+// tenant until it has configured it on the fabric, which it does once the
+// tenant first has servers; it fails the create meanwhile.
+func (r *FabricNetworkPolicyReconciler) waitForTenants(ctx context.Context, p, base *onesv1alpha1.FabricNetworkPolicy, fabric string) (ctrl.Result, bool, error) {
+	for _, t := range policyTenants(p) {
+		tenant, err := r.ONES.GetTenant(ctx, fabric, t)
+		if err != nil {
+			res, err := r.onesError(ctx, p, base, fmt.Sprintf("get tenant: %v", err))
+			return res, true, err
+		}
+		if tenant == nil {
+			setReady(&p.Status.Conditions, p.Generation, false, reasonTenantNotFound,
+				fmt.Sprintf("ONES has no tenant %q on fabric %q", t, fabric))
+			return ctrl.Result{RequeueAfter: pollInterval}, true, r.patchStatus(ctx, p, base)
+		}
+		if !tenantConfigured(tenant.ConfigStatus) {
+			setReady(&p.Status.Conditions, p.Generation, false, reasonTenantNotReady,
+				fmt.Sprintf("ONES has not finished configuring tenant %q on fabric %q", t, fabric))
+			return ctrl.Result{RequeueAfter: pollInterval}, true, r.patchStatus(ctx, p, base)
+		}
+	}
+	return ctrl.Result{}, false, nil
+}
+
+// tenantConfigured reports whether ONES has configured a tenant, the states
+// in which the Tenant controller reports it Ready.
+func tenantConfigured(s ones.ConfigStatus) bool {
+	switch s {
+	case ones.ConfigStatusPass, ones.ConfigStatusBrownField, ones.ConfigStatusSkipped:
+		return true
+	}
+	return false
 }
 
 // policyTenants returns the ONES tenants the policy names.

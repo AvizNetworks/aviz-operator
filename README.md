@@ -119,8 +119,8 @@ Known ONES behaviour to plan for:
   keeps one policy per pair of tenants and refuses a second, which then shows
   `reason=AlreadyExists`.
 - ONES joins only tenants it has configured on the fabric, which it does once
-  a tenant first has servers. Until then the policy waits with
-  `reason=TenantNotReady`.
+  a tenant first has servers. Until then the policy, or a change to it, waits
+  with `reason=TenantNotReady`, and the ONES policy stays as it is.
 - ONES can add to a network policy but not replace it, so the operator applies
   a change to the source, destination or rules by deleting the ONES policy and
   creating it again. The traffic it allows is cut meanwhile; each ONES policy

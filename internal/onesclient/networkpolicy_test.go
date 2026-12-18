@@ -58,6 +58,8 @@ func TestNetworkPolicyCalls(t *testing.T) {
 		case r.URL.Path == "/fabrics/gone/networkpolicy":
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = w.Write([]byte(`{"status":"error","error":{"code":"FABRIC_NOT_FOUND"}}`))
+		case r.URL.Path == "/fabrics/empty/networkpolicy":
+			w.WriteHeader(http.StatusNoContent)
 		case r.URL.Path == "/fabrics/old/networkpolicy":
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = w.Write([]byte(`{"timestamp":"2026-12-14T00:00:00Z","status":404,"path":"/fabrics/old/networkpolicy"}`))
@@ -122,6 +124,9 @@ func TestNetworkPolicyCalls(t *testing.T) {
 	}
 	if p, err := c.GetNetworkPolicy(ctx, "gone", "p1"); err != nil || p != nil {
 		t.Errorf("get on a missing fabric = %+v, %v; want nil, nil", p, err)
+	}
+	if p, err := c.GetNetworkPolicy(ctx, "empty", "p1"); err == nil {
+		t.Errorf("get with no content = %+v, nil; want an error", p)
 	}
 	if _, err := c.GetNetworkPolicy(ctx, "old", "p1"); !IsNetworkPoliciesUnsupported(err) {
 		t.Errorf("get on an FM without policies: err = %v, want unsupported", err)

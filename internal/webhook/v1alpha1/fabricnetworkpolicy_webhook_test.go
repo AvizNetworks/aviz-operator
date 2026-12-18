@@ -84,6 +84,10 @@ var _ = Describe("FabricNetworkPolicy Webhook", func() {
 		backwards := networkPolicy("default", "backwards", "fab9")
 		backwards.Spec.Rules = []onesv1alpha1.NetworkPolicyRule{
 			{Protocol: onesv1alpha1.NetworkPolicyProtocolUDP, Port: "53", SourcePort: "2000-1000"}}
+		repeated := networkPolicy("default", "repeated", "fab9")
+		repeated.Spec.Rules = []onesv1alpha1.NetworkPolicyRule{
+			{Protocol: onesv1alpha1.NetworkPolicyProtocolTCP, Port: "80"},
+			{Protocol: onesv1alpha1.NetworkPolicyProtocolTCP, Port: "80", Action: onesv1alpha1.NetworkPolicyActionAllow}}
 
 		for _, c := range []struct {
 			p   *onesv1alpha1.FabricNetworkPolicy
@@ -95,6 +99,7 @@ var _ = Describe("FabricNetworkPolicy Webhook", func() {
 			{icmpPort, "ICMP rules take no port"},
 			{badPort, "spec.rules[0].port"},
 			{backwards, "a port range must run from the lower port to the higher"},
+			{repeated, "rules must not repeat"},
 		} {
 			Expect(k8sClient.Create(ctx, c.p)).To(MatchError(ContainSubstring(c.msg)), c.p.Name)
 		}
