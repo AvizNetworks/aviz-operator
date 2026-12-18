@@ -382,7 +382,9 @@ objects anywhere else, and the admission webhooks reject new ones.
 To use other namespaces, list them all in `ones-credentials`, including the
 operator's own if you use it, then restart the operator. List only namespaces
 where every user with edit rights may change the fabric (on OpenShift, see
-below).
+below). Create each namespace before you list it, and keep it while it is
+listed: on OpenShift any user can create a project with an unused name and
+becomes its admin.
 
 ```sh
 kubectl -n aviz-operator-system patch secret ones-credentials --type=merge \
@@ -390,7 +392,8 @@ kubectl -n aviz-operator-system patch secret ones-credentials --type=merge \
 kubectl -n aviz-operator-system delete pod -l control-plane=controller-manager   # OLM would undo a rollout restart
 ```
 
-**Upgrading from 0.1.0**, which managed every namespace: run
+**Upgrading from operator v0.1.0** (charts 0.1.0 and 0.1.1), which managed
+every namespace: run
 `kubectl get ot,oga,ovp -A` and list the namespaces you keep objects in before
 you upgrade. Objects in other namespaces stay in ONES, but the operator no
 longer updates them, and deleting one waits until its namespace is listed. The
