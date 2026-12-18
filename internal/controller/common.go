@@ -61,14 +61,23 @@ const (
 	reasonTenantNotReady      = "TenantNotReady"
 	reasonApplying            = "Applying"
 	reasonServerConflict      = "ServerConflict"
+	reasonDrifted             = "Drifted"
 )
+
+// DefaultResyncInterval is how often a Ready object is checked against ONES
+// unless ONES_RESYNC_INTERVAL says otherwise.
+const DefaultResyncInterval = 5 * time.Minute
 
 // Requeue intervals. Variables so tests can shorten them.
 var (
-	pollInterval   = 15 * time.Second // waiting on ONES or a dependency
-	errorInterval  = 30 * time.Second // after a ONES error
-	resyncInterval = 5 * time.Minute  // drift check once Ready
+	pollInterval   = 15 * time.Second      // waiting on ONES or a dependency
+	errorInterval  = 30 * time.Second      // after a ONES error
+	resyncInterval = DefaultResyncInterval // drift check once Ready
 )
+
+// SetResyncInterval sets how often a Ready object is checked against ONES.
+// Call it before the manager starts.
+func SetResyncInterval(d time.Duration) { resyncInterval = d }
 
 func setReady(conds *[]metav1.Condition, generation int64, ok bool, reason, msg string) {
 	status := metav1.ConditionFalse

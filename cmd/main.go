@@ -17,22 +17,31 @@ limitations under the License.
 package main
 
 import (
+	"context"
 	"crypto/tls"
 	"errors"
 	"flag"
+	"fmt"
 	"os"
+	"slices"
+	"strings"
 	"time"
+	"unicode"
 
 	// Import all Kubernetes client auth plugins (e.g. Azure, GCP, OIDC, etc.)
 	// to ensure that exec-entrypoint and run can make use of them.
 	_ "k8s.io/client-go/plugin/pkg/client/auth"
 
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/healthz"
 	"sigs.k8s.io/controller-runtime/pkg/log/zap"
+	"sigs.k8s.io/controller-runtime/pkg/manager"
 	"sigs.k8s.io/controller-runtime/pkg/metrics/filters"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	"sigs.k8s.io/controller-runtime/pkg/webhook"
@@ -163,8 +172,28 @@ func main() {
 		metricsServerOptions.KeyName = metricsCertKey
 	}
 
+	namespaces, err := allowedNamespaces(ownNamespaceFile)
+	if err != nil {
+		setupLog.Error(err, "Failed to find the allowed namespaces")
+		os.Exit(1)
+	}
+	setupLog.Info("Managing objects in the allowed namespaces only", "namespaces", namespaces)
+
+	resync, err := resyncInterval()
+	if err != nil {
+		setupLog.Error(err, "Failed to read the resync interval")
+		os.Exit(1)
+	}
+	controller.SetResyncInterval(resync)
+	setupLog.Info("Checking Ready objects against ONES periodically", "interval", resync.String())
+	watched := make(map[string]cache.Config, len(namespaces))
+	for _, ns := range namespaces {
+		watched[ns] = cache.Config{}
+	}
+
 	mgr, err := ctrl.NewManager(ctrl.GetConfigOrDie(), ctrl.Options{
 		Scheme:                 scheme,
+		Cache:                  cache.Options{DefaultNamespaces: watched},
 		Metrics:                metricsServerOptions,
 		WebhookServer:          webhookServer,
 		HealthProbeBindAddress: probeAddr,
@@ -223,9 +252,10 @@ func main() {
 		os.Exit(1)
 	}
 	if err := (&controller.GPUAllocationReconciler{
-		Client: mgr.GetClient(),
-		Scheme: mgr.GetScheme(),
-		ONES:   onesAPI,
+		Client:    mgr.GetClient(),
+		APIReader: mgr.GetAPIReader(),
+		Scheme:    mgr.GetScheme(),
+		ONES:      onesAPI,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "gpuallocation")
 		os.Exit(1)
@@ -238,21 +268,46 @@ func main() {
 		setupLog.Error(err, "Failed to create controller", "controller", "vpcpeering")
 		os.Exit(1)
 	}
+	if err := (&controller.FabricNetworkPolicyReconciler{
+		Client: mgr.GetClient(),
+		Scheme: mgr.GetScheme(),
+		ONES:   onesAPI,
+	}).SetupWithManager(mgr); err != nil {
+		setupLog.Error(err, "Failed to create controller", "controller", "fabricnetworkpolicy")
+		os.Exit(1)
+	}
 	// ENABLE_WEBHOOKS=false runs without the admission webhooks, for example
 	// with `make run`, which has no webhook certificate.
 	if os.Getenv("ENABLE_WEBHOOKS") != "false" {
-		for kind, setup := range map[string]func(ctrl.Manager) error{
-			"Tenant":        webhookv1alpha1.SetupTenantWebhookWithManager,
-			"GPUAllocation": webhookv1alpha1.SetupGPUAllocationWebhookWithManager,
-			"VPCPeering":    webhookv1alpha1.SetupVPCPeeringWebhookWithManager,
+		for kind, setup := range map[string]func(ctrl.Manager, []string) error{
+			"Tenant":              webhookv1alpha1.SetupTenantWebhookWithManager,
+			"GPUAllocation":       webhookv1alpha1.SetupGPUAllocationWebhookWithManager,
+			"VPCPeering":          webhookv1alpha1.SetupVPCPeeringWebhookWithManager,
+			"FabricNetworkPolicy": webhookv1alpha1.SetupFabricNetworkPolicyWebhookWithManager,
 		} {
-			if err := setup(mgr); err != nil {
+			if err := setup(mgr, namespaces); err != nil {
 				setupLog.Error(err, "Failed to create webhook", "webhook", kind)
 				os.Exit(1)
 			}
 		}
 	}
 	// +kubebuilder:scaffold:builder
+
+	// Ignored objects keep their last status, so only the log can tell.
+	if err := mgr.Add(manager.RunnableFunc(func(ctx context.Context) error {
+		ignored, err := ignoredObjects(ctx, mgr.GetAPIReader(), namespaces)
+		if err != nil {
+			setupLog.Error(err, "Failed to look for objects outside the allowed namespaces")
+		}
+		if len(ignored) > 0 {
+			setupLog.Info("WARNING: ignoring objects outside the allowed namespaces; "+
+				"to manage them, add their namespaces to ONES_ALLOWED_NAMESPACES", "objects", ignored)
+		}
+		return nil
+	})); err != nil {
+		setupLog.Error(err, "Failed to set up the check for ignored objects")
+		os.Exit(1)
+	}
 
 	if err := mgr.AddHealthzCheck("healthz", healthz.Ping); err != nil {
 		setupLog.Error(err, "Failed to set up health check")
@@ -268,4 +323,75 @@ func main() {
 		setupLog.Error(err, "Failed to run manager")
 		os.Exit(1)
 	}
+}
+
+// ownNamespaceFile is where Kubernetes tells a pod its namespace.
+const ownNamespaceFile = "/var/run/secrets/kubernetes.io/serviceaccount/namespace"
+
+// allowedNamespaces returns the namespaces whose objects the operator manages:
+// those ONES_ALLOWED_NAMESPACES lists, or else only the operator's own. The
+// operator acts on every object with its own ONES login, so whoever can create
+// objects in these namespaces controls the fabric. The result is never empty,
+// which the manager's cache would take as all namespaces.
+func allowedNamespaces(ownFile string) ([]string, error) {
+	separator := func(r rune) bool { return r == ',' || unicode.IsSpace(r) }
+	if listed := strings.FieldsFunc(os.Getenv("ONES_ALLOWED_NAMESPACES"), separator); len(listed) > 0 {
+		return listed, nil
+	}
+	own, err := os.ReadFile(ownFile)
+	if err != nil {
+		return nil, fmt.Errorf("outside a cluster, set ONES_ALLOWED_NAMESPACES: %w", err)
+	}
+	if ns := strings.TrimSpace(string(own)); ns != "" {
+		return []string{ns}, nil
+	}
+	return nil, fmt.Errorf("%s is empty: set ONES_ALLOWED_NAMESPACES", ownFile)
+}
+
+// minResyncInterval is the shortest ONES_RESYNC_INTERVAL accepted, so that a
+// typo such as 1s does not query ONES for every object every second.
+const minResyncInterval = 30 * time.Second
+
+// resyncInterval returns how often a Ready object is checked against ONES:
+// ONES_RESYNC_INTERVAL, a Go duration such as 1m, or else
+// controller.DefaultResyncInterval.
+func resyncInterval() (time.Duration, error) {
+	v := strings.TrimSpace(os.Getenv("ONES_RESYNC_INTERVAL"))
+	if v == "" {
+		return controller.DefaultResyncInterval, nil
+	}
+	d, err := time.ParseDuration(v)
+	if err != nil {
+		return 0, fmt.Errorf("ONES_RESYNC_INTERVAL: %w", err)
+	}
+	if d < minResyncInterval {
+		return 0, fmt.Errorf("ONES_RESYNC_INTERVAL is %s; the minimum is %s", d, minResyncInterval)
+	}
+	return d, nil
+}
+
+// ignoredObjects names the objects outside the allowed namespaces, such as
+// those left from version 0.1.0, which managed every namespace.
+func ignoredObjects(ctx context.Context, c client.Reader, allowed []string) ([]string, error) {
+	var ignored []string
+	for kind, list := range map[string]client.ObjectList{
+		"Tenant":              &onesv1alpha1.TenantList{},
+		"GPUAllocation":       &onesv1alpha1.GPUAllocationList{},
+		"VPCPeering":          &onesv1alpha1.VPCPeeringList{},
+		"FabricNetworkPolicy": &onesv1alpha1.FabricNetworkPolicyList{},
+	} {
+		if err := c.List(ctx, list); err != nil {
+			return nil, err
+		}
+		if err := meta.EachListItem(list, func(o runtime.Object) error {
+			if obj := o.(client.Object); !slices.Contains(allowed, obj.GetNamespace()) {
+				ignored = append(ignored, fmt.Sprintf("%s %s/%s", kind, obj.GetNamespace(), obj.GetName()))
+			}
+			return nil
+		}); err != nil {
+			return nil, err
+		}
+	}
+	slices.Sort(ignored)
+	return ignored, nil
 }
