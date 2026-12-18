@@ -36,7 +36,7 @@ var _ = Describe("VPCPeering Webhook", func() {
 	var validator VPCPeeringValidator
 
 	BeforeEach(func() {
-		validator = VPCPeeringValidator{Client: k8sClient}
+		validator = VPCPeeringValidator{Client: k8sClient, Namespaces: testNamespaces}
 		ensureNamespace(otherNamespace)
 	})
 

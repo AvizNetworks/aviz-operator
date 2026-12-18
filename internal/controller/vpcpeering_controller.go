@@ -73,7 +73,8 @@ func (r *VPCPeeringReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 						return r.onesError(ctx, p, base, fmt.Sprintf("delete peering: %v", err))
 					}
 				} else {
-					log.Info("leaving ONES VPC peering alone: it joins other VPCs than the spec", "fabric", fabric, "peering", name)
+					log.Info("leaving ONES VPC peering alone: it joins other VPCs than the spec, or a network policy made it",
+						"fabric", fabric, "peering", name)
 				}
 			}
 		}
@@ -93,9 +94,8 @@ func (r *VPCPeeringReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 		return r.onesError(ctx, p, base, fmt.Sprintf("get peering: %v", err))
 	}
 
-	if remote != nil && !r.ownsRemote(p) {
-		setReady(&p.Status.Conditions, p.Generation, false, reasonAlreadyExists,
-			fmt.Sprintf("VPC peering %q already exists on fabric %q; set annotation %s=true to manage it", name, fabric, adoptAnnotation))
+	if msg := r.notOurs(p, remote); msg != "" {
+		setReady(&p.Status.Conditions, p.Generation, false, reasonAlreadyExists, msg)
 		return ctrl.Result{RequeueAfter: resyncInterval}, r.patchStatus(ctx, p, base)
 	}
 
@@ -148,6 +148,22 @@ func (r *VPCPeeringReconciler) ownsRemote(p *onesv1alpha1.VPCPeering) bool {
 	return p.Annotations[createRequestedAnnotation] == annotationTrue || p.Annotations[adoptAnnotation] == annotationTrue
 }
 
+// notOurs returns why the operator must leave an existing ONES peering alone,
+// or "" when it may manage it. A peering ONES made for a network policy
+// belongs to the policy, even when adopted: deleting it would cut the access
+// the policy grants.
+func (r *VPCPeeringReconciler) notOurs(p *onesv1alpha1.VPCPeering, remote *ones.VPCPeering) string {
+	switch {
+	case madeByPolicy(remote):
+		return fmt.Sprintf("VPC peering %q on fabric %q was made by a ONES network policy; manage it with a FabricNetworkPolicy",
+			p.ONESName(), p.Spec.Fabric)
+	case remote != nil && !r.ownsRemote(p):
+		return fmt.Sprintf("VPC peering %q already exists on fabric %q; set annotation %s=true to manage it",
+			p.ONESName(), p.Spec.Fabric, adoptAnnotation)
+	}
+	return ""
+}
+
 // createKey returns the idempotency key for creating the peering. ONES answers
 // a key that made a peering with that create's result and makes nothing, even
 // once the peering is deleted, so recreating one that existed takes a new key.
@@ -178,8 +194,11 @@ func remotePair(p *ones.VPCPeering) (string, string, bool) {
 // put the storage VPC first). It names the storage VPC as ONES reports it,
 // which can be spelled differently from the spec. ok is false when ONES's
 // peering joins other VPCs than the spec: the operator did not make it, so it
-// leaves it alone.
+// leaves it alone, as it does one that a network policy made.
 func deletePair(p *onesv1alpha1.VPCPeering, remote *ones.VPCPeering) (vpc, peer string, ok bool) {
+	if madeByPolicy(remote) {
+		return "", "", false
+	}
 	vpc, peer = p.Spec.VPC, p.Spec.PeerVPC
 	if a, b, found := remotePair(remote); found && !samePair(a, b, vpc, peer) {
 		if !sameVPCs(a, b, vpc, peer) {
@@ -191,6 +210,12 @@ func deletePair(p *onesv1alpha1.VPCPeering, remote *ones.VPCPeering) (vpc, peer 
 		return peer, vpc, true
 	}
 	return vpc, peer, true
+}
+
+// madeByPolicy reports whether ONES made the peering for a network policy,
+// which owns it.
+func madeByPolicy(p *ones.VPCPeering) bool {
+	return p != nil && p.Origin == ones.VPCPeeringOriginNetworkPolicy
 }
 
 func samePair(a, b, x, y string) bool {

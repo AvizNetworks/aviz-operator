@@ -40,6 +40,8 @@ type Fake struct {
 	gpus     map[string]map[string][]string // fabric/tenant -> server -> GPUs
 	peerings map[string]*ones.VPCPeering    // fabric/name
 	vfs      map[string]string              // fabric/server/DPU interface -> tenant holding the VF
+	// policies holds network policies by fabric/name.
+	policies map[string]onesclient.NetworkPolicyRequest
 	// peeringKeys are the idempotency keys of peerings created.
 	peeringKeys map[string]bool
 	calls       []string
@@ -57,6 +59,7 @@ func New() *Fake {
 		gpus:         map[string]map[string][]string{},
 		peerings:     map[string]*ones.VPCPeering{},
 		vfs:          map[string]string{},
+		policies:     map[string]onesclient.NetworkPolicyRequest{},
 		peeringKeys:  map[string]bool{},
 		configStatus: ones.ConfigStatusPass,
 	}
@@ -187,6 +190,16 @@ func (f *Fake) HasPeering(fabric, name string) bool {
 	defer f.mu.Unlock()
 	_, ok := f.peerings[key(fabric, name)]
 	return ok
+}
+
+// SetPeeringOrigin sets how ONES says a peering was made, such as by a network
+// policy.
+func (f *Fake) SetPeeringOrigin(fabric, name string, origin ones.VPCPeeringOrigin) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if p, ok := f.peerings[key(fabric, name)]; ok {
+		p.Origin = origin
+	}
 }
 
 func (f *Fake) GetTenant(_ context.Context, fabric, name string) (*ones.Tenant, error) {
@@ -461,5 +474,77 @@ func (f *Fake) UnassignVF(_ context.Context, fabric, server, vf string) error {
 	}
 	f.record("UnassignVF %s/%s %s", fabric, server, dpuIf)
 	delete(f.vfs, k)
+	return nil
+}
+
+// NetworkPolicy returns the policy as the operator created it.
+func (f *Fake) NetworkPolicy(fabric, name string) (onesclient.NetworkPolicyRequest, bool) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	p, ok := f.policies[key(fabric, name)]
+	return p, ok
+}
+
+func (f *Fake) GetNetworkPolicy(_ context.Context, fabric, name string) (*ones.NetworkPolicy, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	p, ok := f.policies[key(fabric, name)]
+	if !ok {
+		return nil, nil
+	}
+	np := &ones.NetworkPolicy{
+		Policy: ones.NetworkPolicyName{Name: p.Name},
+		Spec:   ones.NetworkPolicySpec{Source: p.Source, Destination: p.Destination},
+	}
+	if len(p.Rules) > 0 {
+		np.Spec.Traffic = &ones.NetworkPolicyTraffic{}
+		for _, r := range p.Rules {
+			np.Spec.Traffic.Rules = append(np.Spec.Traffic.Rules, ones.NetworkPolicyRule{Protocol: r.Protocol,
+				Port: ones.NetworkPolicyPort(r.Port), SourcePort: ones.NetworkPolicyPort(r.SourcePort), Action: r.Action})
+		}
+	}
+	return np, nil
+}
+
+// SetNetworkPolicyRules changes a policy's rules, as a change made in ONES
+// would.
+func (f *Fake) SetNetworkPolicyRules(fabric, name string, rules []onesclient.NetworkPolicyRule) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	p := f.policies[key(fabric, name)]
+	p.Rules = slices.Clone(rules)
+	f.policies[key(fabric, name)] = p
+}
+
+func (f *Fake) CreateNetworkPolicy(_ context.Context, fabric string, req onesclient.NetworkPolicyRequest, _ string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	k := key(fabric, req.Name)
+	if _, ok := f.policies[k]; ok {
+		return conflict("network policy")
+	}
+	// Like ONES, which keeps one policy per pair of tenants.
+	for pk, p := range f.policies {
+		if strings.HasPrefix(pk, fabric+"/") && p.Source.TenantName == req.Source.TenantName &&
+			p.Destination.TenantName == req.Destination.TenantName {
+			return fmError(409, "NETWORK_POLICY_CONFLICT", fmt.Sprintf("A network policy '%s' already exists between '%s' and '%s'.",
+				p.Name, req.Source.TenantName, req.Destination.TenantName))
+		}
+	}
+	f.record("CreateNetworkPolicy %s", k)
+	req.Rules = slices.Clone(req.Rules)
+	f.policies[k] = req
+	return nil
+}
+
+func (f *Fake) DeleteNetworkPolicy(_ context.Context, fabric, name string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	k := key(fabric, name)
+	if _, ok := f.policies[k]; !ok {
+		return notFound("network policy")
+	}
+	f.record("DeleteNetworkPolicy %s", k)
+	delete(f.policies, k)
 	return nil
 }

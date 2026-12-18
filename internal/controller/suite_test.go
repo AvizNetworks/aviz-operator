@@ -98,8 +98,9 @@ var _ = BeforeSuite(func() {
 	})
 	Expect(err).NotTo(HaveOccurred())
 	Expect((&TenantReconciler{Client: mgr.GetClient(), Scheme: mgr.GetScheme(), ONES: fakeAPI}).SetupWithManager(mgr)).To(Succeed())
-	Expect((&GPUAllocationReconciler{Client: mgr.GetClient(), Scheme: mgr.GetScheme(), ONES: fakeAPI}).SetupWithManager(mgr)).To(Succeed())
+	Expect((&GPUAllocationReconciler{Client: mgr.GetClient(), APIReader: mgr.GetAPIReader(), Scheme: mgr.GetScheme(), ONES: fakeAPI}).SetupWithManager(mgr)).To(Succeed())
 	Expect((&VPCPeeringReconciler{Client: mgr.GetClient(), Scheme: mgr.GetScheme(), ONES: fakeAPI}).SetupWithManager(mgr)).To(Succeed())
+	Expect((&FabricNetworkPolicyReconciler{Client: mgr.GetClient(), Scheme: mgr.GetScheme(), ONES: fakeAPI}).SetupWithManager(mgr)).To(Succeed())
 	go func() {
 		defer GinkgoRecover()
 		Expect(mgr.Start(ctx)).To(Succeed())
