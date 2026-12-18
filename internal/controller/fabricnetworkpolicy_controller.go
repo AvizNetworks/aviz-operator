@@ -191,9 +191,12 @@ func (r *FabricNetworkPolicyReconciler) reconcileDelete(ctx context.Context, p, 
 		if err != nil && !onesclient.IsNetworkPoliciesUnsupported(err) {
 			return r.onesError(ctx, p, base, fmt.Sprintf("get network policy: %v", err))
 		}
-		// A policy of this name that joins other sides is not this object's,
-		// such as an adopted one reported as joining other tenants; it stays.
-		if remote != nil && sameSide(remote.Spec.Source, p.Spec.Source) && sameSide(remote.Spec.Destination, p.Spec.Destination) {
+		// A specHash means the operator created the policy or accepted it, even
+		// if a change to its sides is still waiting. Without one, a policy of
+		// this name that joins other sides is not this object's, such as an
+		// adopted one reported as joining other tenants; it stays.
+		if remote != nil && (p.Status.SpecHash != "" ||
+			sameSide(remote.Spec.Source, p.Spec.Source) && sameSide(remote.Spec.Destination, p.Spec.Destination)) {
 			logf.FromContext(ctx).Info("deleting ONES network policy", "fabric", fabric, "policy", name)
 			if err := r.ONES.DeleteNetworkPolicy(ctx, fabric, name); err != nil && !onesclient.IsNotFound(err) {
 				return r.onesError(ctx, p, base, fmt.Sprintf("delete network policy: %v", err))

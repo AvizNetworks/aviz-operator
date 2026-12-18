@@ -197,6 +197,24 @@ var _ = Describe("FabricNetworkPolicy controller", func() {
 		deletePolicy(p)
 	})
 
+	It("deletes its ONES policy when deleted while a change to its tenants waits", func() {
+		p := tenantPolicy("a-to-b-moved", npA, npB)
+		Expect(k8sClient.Create(ctx, p)).To(Succeed())
+		Eventually(readyReason(p, policyConds(p)), timeout, interval).Should(Equal(reasonReady))
+
+		fakeAPI.SetConfigStatus(ones.ConfigStatusInProgress)
+		fakeAPI.AddTenant(policyFabric, "np-e")
+		fakeAPI.SetConfigStatus(ones.ConfigStatusPass)
+		Expect(updatePolicy(p, func(p *onesv1alpha1.FabricNetworkPolicy) { p.Spec.Destination.TenantName = "np-e" })).To(Succeed())
+		Eventually(readyReason(p, policyConds(p)), timeout, interval).Should(Equal(reasonTenantNotReady))
+		_, ok := fakeAPI.NetworkPolicy(policyFabric, "a-to-b-moved")
+		Expect(ok).To(BeTrue(), "the policy stays while the change waits")
+
+		deletePolicy(p)
+		_, ok = fakeAPI.NetworkPolicy(policyFabric, "a-to-b-moved")
+		Expect(ok).To(BeFalse())
+	})
+
 	It("applies a rule change by creating the policy again, and a deletionPolicy change without", func() {
 		p := tenantPolicy("a-to-c", npA, npC)
 		p.Spec.Rules = []onesv1alpha1.NetworkPolicyRule{{Protocol: onesv1alpha1.NetworkPolicyProtocolTCP, Port: "80"}}
