@@ -230,6 +230,22 @@ spec:
 `vniId`, `vlanId`, subnets, `gpusAllocated` and `allottedServers`. `Ready`
 becomes True once ONES reports the configuration has reached the devices.
 
+`status.ipam` shows how ONES assigns the tenant's server addresses. The
+operator only reads it; IPAM is a fabric-wide setting, made in ONES.
+
+| Field | Meaning |
+|---|---|
+| `mode` | `Off`, `Static` or `DHCP`, the fabric's IPAM mode |
+| `pool` | the range ONES assigns the tenant's addresses from, part of `vlanSubnetCPU` |
+| `dhcpPool` | the range ONES's DHCP server leases from, in DHCP mode |
+| `allocated`, `allocatable` | the pool's assigned and assignable address counts, while IPAM is on |
+
+The pools come with the tenant record ONES returns. The mode and counts take
+two more reads: once while the tenant is not yet Ready, then at each check of
+a Ready tenant (every 5 minutes by default). A failed read keeps the last
+values and does not affect `Ready`. With an older ONES that has no IPAM API,
+`mode` stays empty. `kubectl get tenants -o wide` shows the pool.
+
 ### GPUAllocation
 
 ```yaml
