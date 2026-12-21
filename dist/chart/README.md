@@ -12,7 +12,7 @@ from OperatorHub instead (see [OpenShift](#openshift)).
 | Kind (short name) | What it manages in ONES |
 |---|---|
 | `Tenant` (`ot`) | A tenant on a fabric |
-| `GPUAllocation` (`oga`) | Whole servers, or particular GPUs, attached to a tenant |
+| `GPUAllocation` (`oga`) | Whole servers, CPU-only or GPU, or particular GPUs, attached to a tenant |
 | `VPCPeering` (`ovp`) | A route leak between two VPCs, such as a tenant VPC and storage |
 
 ## Requirements
@@ -172,6 +172,22 @@ spec:
   servers:
     - name: hgx-su00-h00
     - name: hgx-su00-h01
+```
+
+`cpu-servers.yaml`: CPU-only servers join a tenant the same way, listed with
+no GPUs. Attaching a server is what puts it in the tenant's network; ONES does
+not need GPUs on it and counts none against `maxGpusAllowed`.
+
+```yaml
+apiVersion: ones.aviznetworks.com/v1alpha1
+kind: GPUAllocation
+metadata:
+  name: tenant1-cpu-servers
+spec:
+  tenantRef: tenant1
+  servers:
+    - name: cpu-node01
+    - name: cpu-node02
 ```
 
 `gpu-shared-server.yaml`: two tenants share one whole server. Create `tenant2`
