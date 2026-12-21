@@ -14,6 +14,7 @@ metadata:
     features.operators.openshift.io/token-auth-aws: "false"
     features.operators.openshift.io/token-auth-azure: "false"
     features.operators.openshift.io/token-auth-gcp: "false"
+    olm.skipRange: '>=0.1.0 <0.2.0'
     operatorframework.io/suggested-namespace: aviz-operator-system
   name: aviz-operator.v0.0.0
   namespace: placeholder
@@ -85,4 +86,5 @@ spec:
   provider:
     name: Aviz Networks
     url: https://aviznetworks.com
+  replaces: aviz-operator.v0.1.0
   version: 0.0.0

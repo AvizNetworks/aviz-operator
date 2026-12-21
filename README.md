@@ -445,6 +445,13 @@ hosted registry, `IMAGE_REPO` is the component's
 and chart name; the release also carries the bundle files Red Hat certifies
 (see `.github/workflows/release.yml`).
 
+Before tagging, point the OLM upgrade at the previous bundle in
+`config/manifests/bases/aviz-operator.clusterserviceversion.yaml`: set
+`spec.replaces` to the last published version (`aviz-operator.vA.B.C`) and
+raise the upper bound of the `olm.skipRange` annotation to the new version.
+OLM then offers the new bundle as an upgrade to installs of any version in
+that range; without the link it offers none.
+
 ## Deploy
 
 ```sh
