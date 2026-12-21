@@ -269,7 +269,7 @@ does not require GPUs on the server.
 | Servers | Spec |
 |---|---|
 | CPU-only | `scope: WholeServer` (the default), servers by name, no `gpus` |
-| Whole GPU servers | The same; the tenant gets every GPU on each server |
+| Whole GPU servers | The same; whether the tenant also gets the servers' GPUs depends on the fabric (the Tenant's `status.gpusAllocated` shows it) |
 | Some GPUs of a shared server | `scope: ParticularGPU`, with `shared: true` and `gpus` |
 
 ```yaml
