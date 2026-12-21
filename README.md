@@ -550,8 +550,9 @@ make lint
 
 `make test` runs against an in-memory ONES. `make test-ones` runs the same
 controllers against a real ONES and **changes it**: it creates a tenant
-`e2e-NNNN`, attaches a server, peers the tenant's VPC, checks ONES after
-each step, and deletes it all again (also when a step fails). It takes about
+`e2e-NNNN`, attaches a server with a GPUAllocation and then with a
+ServerAllocation of type CPU, peers the tenant's VPC, checks ONES after each
+step, and deletes it all again (also when a step fails). It takes about
 ten minutes.
 
 ```sh

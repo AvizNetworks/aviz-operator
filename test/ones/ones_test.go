@@ -17,8 +17,9 @@ limitations under the License.
 */
 
 // Package ones runs the operator against a real ONES Fabric Manager. It
-// creates a test tenant, attaches a server, peers the tenant with a VPC, and
-// removes it all again, checking ONES after every step. Run it with
+// creates a test tenant, attaches a server with a GPUAllocation and then with a
+// ServerAllocation, peers the tenant with a VPC, and removes it all again,
+// checking ONES after every step. Run it with
 // `make test-ones`; see README.md for the settings.
 package ones
 
@@ -120,6 +121,7 @@ var _ = BeforeSuite(func() {
 	c, s := mgr.GetClient(), mgr.GetScheme()
 	Expect((&controller.TenantReconciler{Client: c, Scheme: s, ONES: onesAPI}).SetupWithManager(mgr)).To(Succeed())
 	Expect((&controller.GPUAllocationReconciler{Client: c, Scheme: s, ONES: onesAPI}).SetupWithManager(mgr)).To(Succeed())
+	Expect((&controller.ServerAllocationReconciler{Client: c, Scheme: s, ONES: onesAPI}).SetupWithManager(mgr)).To(Succeed())
 	Expect((&controller.VPCPeeringReconciler{Client: c, Scheme: s, ONES: onesAPI}).SetupWithManager(mgr)).To(Succeed())
 	mgrDone = make(chan struct{})
 	go func() {
@@ -174,6 +176,8 @@ func conditions(obj client.Object) []metav1.Condition {
 		return o.Status.Conditions
 	case *onesv1alpha1.GPUAllocation:
 		return o.Status.Conditions
+	case *onesv1alpha1.ServerAllocation:
+		return o.Status.Conditions
 	case *onesv1alpha1.VPCPeering:
 		return o.Status.Conditions
 	}
@@ -204,6 +208,7 @@ var _ = Describe("aviz-operator against ONES", Ordered, func() {
 	var (
 		tenant *onesv1alpha1.Tenant
 		alloc  *onesv1alpha1.GPUAllocation
+		salloc *onesv1alpha1.ServerAllocation
 		peer   *onesv1alpha1.VPCPeering
 	)
 
@@ -294,6 +299,30 @@ var _ = Describe("aviz-operator against ONES", Ordered, func() {
 	It("detaches the server in ONES", func() {
 		Expect(k8sClient.Delete(ctx, alloc)).To(Succeed())
 		Eventually(gone(alloc), timeout, interval).Should(Succeed())
+		remote, err := onesAPI.GetTenant(ctx, fabric, tenantName)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(remote.AllottedServers()).NotTo(ContainElement(server))
+	})
+
+	It("attaches the server with a ServerAllocation of type CPU", func() {
+		salloc = &onesv1alpha1.ServerAllocation{
+			ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: tenantName + "-cpu"},
+			Spec: onesv1alpha1.ServerAllocationSpec{
+				TenantRef: tenantName,
+				Type:      onesv1alpha1.ServerTypeCPU,
+				Servers:   []onesv1alpha1.GPUServer{{Name: server}},
+			},
+		}
+		Expect(k8sClient.Create(ctx, salloc)).To(Succeed())
+		Eventually(ready(salloc), timeout, interval).Should(Succeed())
+		remote, err := onesAPI.GetTenant(ctx, fabric, tenantName)
+		Expect(err).NotTo(HaveOccurred())
+		Expect(remote.AllottedServers()).To(ContainElement(server))
+	})
+
+	It("detaches the server when the ServerAllocation is deleted", func() {
+		Expect(k8sClient.Delete(ctx, salloc)).To(Succeed())
+		Eventually(gone(salloc), timeout, interval).Should(Succeed())
 		remote, err := onesAPI.GetTenant(ctx, fabric, tenantName)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(remote.AllottedServers()).NotTo(ContainElement(server))
