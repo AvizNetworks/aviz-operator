@@ -118,6 +118,9 @@ var _ = BeforeSuite(func() {
 	err = SetupVPCPeeringWebhookWithManager(mgr)
 	Expect(err).NotTo(HaveOccurred())
 
+	err = SetupServerAllocationWebhookWithManager(mgr)
+	Expect(err).NotTo(HaveOccurred())
+
 	// +kubebuilder:scaffold:webhook
 
 	go func() {

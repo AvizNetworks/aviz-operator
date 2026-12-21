@@ -43,7 +43,8 @@ const (
 
 	conditionReady = "Ready"
 
-	// tenantRefIndex indexes GPUAllocations by spec.tenantRef.
+	// tenantRefIndex indexes GPUAllocations and ServerAllocations by
+	// spec.tenantRef.
 	tenantRefIndex = ".spec.tenantRef"
 )
 

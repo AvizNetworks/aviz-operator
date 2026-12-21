@@ -45,6 +45,7 @@ type TenantReconciler struct {
 // +kubebuilder:rbac:groups=ones.aviznetworks.com,resources=tenants/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=ones.aviznetworks.com,resources=tenants/finalizers,verbs=update
 // +kubebuilder:rbac:groups=ones.aviznetworks.com,resources=gpuallocations,verbs=get;list;watch
+// +kubebuilder:rbac:groups=ones.aviznetworks.com,resources=serverallocations,verbs=get;list;watch
 
 func (r *TenantReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	log := logf.FromContext(ctx)
@@ -137,15 +138,16 @@ func (r *TenantReconciler) reconcileDelete(ctx context.Context, tenant, base *on
 	}
 
 	// Servers must be detached before ONES will delete the tenant, so wait
-	// for every GPUAllocation that points here to finish its own cleanup.
-	var allocs onesv1alpha1.GPUAllocationList
-	if err := r.List(ctx, &allocs, client.InNamespace(tenant.Namespace),
-		client.MatchingFields{tenantRefIndex: tenant.Name}); err != nil {
+	// for every GPUAllocation and ServerAllocation that points here to finish
+	// its own cleanup.
+	allocs, err := listAllocations(ctx, r.Client, "", client.InNamespace(tenant.Namespace),
+		client.MatchingFields{tenantRefIndex: tenant.Name})
+	if err != nil {
 		return ctrl.Result{}, err
 	}
-	if n := len(allocs.Items); n > 0 {
+	if n := len(allocs); n > 0 {
 		setReady(&tenant.Status.Conditions, tenant.Generation, false, reasonDeleting,
-			fmt.Sprintf("waiting for %d GPUAllocation(s) referencing this tenant to be deleted", n))
+			fmt.Sprintf("waiting for %d allocation(s) referencing this tenant to be deleted", n))
 		return ctrl.Result{RequeueAfter: pollInterval}, r.patchStatus(ctx, tenant, base)
 	}
 
@@ -225,12 +227,15 @@ func configStatusString(c ones.ConfigStatus) string {
 func (r *TenantReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&onesv1alpha1.Tenant{}).
-		// Re-run a deleting Tenant as soon as one of its GPUAllocations goes.
-		Watches(&onesv1alpha1.GPUAllocation{}, handler.EnqueueRequestsFromMapFunc(
-			func(_ context.Context, o client.Object) []reconcile.Request {
-				a := o.(*onesv1alpha1.GPUAllocation)
-				return []reconcile.Request{{NamespacedName: client.ObjectKey{Namespace: a.Namespace, Name: a.Spec.TenantRef}}}
-			})).
+		// Re-run a deleting Tenant as soon as one of its allocations goes.
+		Watches(&onesv1alpha1.GPUAllocation{}, handler.EnqueueRequestsFromMapFunc(tenantOfAllocation)).
+		Watches(&onesv1alpha1.ServerAllocation{}, handler.EnqueueRequestsFromMapFunc(tenantOfAllocation)).
 		Named("tenant").
 		Complete(r)
+}
+
+// tenantOfAllocation maps an allocation to its Tenant.
+func tenantOfAllocation(_ context.Context, o client.Object) []reconcile.Request {
+	a := o.(onesv1alpha1.Allocation)
+	return []reconcile.Request{{NamespacedName: client.ObjectKey{Namespace: a.GetNamespace(), Name: a.AllocationTenantRef()}}}
 }

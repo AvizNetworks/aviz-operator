@@ -53,10 +53,10 @@ resource reports a `Ready` condition with the state ONES reports.
   existing ONES tenant can be adopted instead of created, and
   `deletionPolicy: Retain` keeps it in ONES when the Kubernetes object is
   deleted.
-- **Server and GPU allocation** (`GPUAllocation`): attaches whole servers to a
-  tenant, which puts them in the tenant's network. Despite the name, this
-  includes CPU-only servers: list them without GPUs (see
-  [CPU-only and GPU servers](#cpu-only-and-gpu-servers)). With
+- **Server allocation** (`ServerAllocation`, and the older `GPUAllocation`):
+  attaches whole servers to a tenant, which puts them in the tenant's network.
+  `type: CPU` is for servers without accelerators and `type: GPU` for GPU
+  servers (see [ServerAllocation](#serverallocation)). With
   `scope: ParticularGPU`, it attaches individual GPUs of a shared server, so
   that several tenants share one server. On fabrics with DPUs it also assigns the
   servers' DPU virtual functions (VFs) to the tenant, so the host reaches the
@@ -209,6 +209,7 @@ API group `ones.aviznetworks.com/v1alpha1`. All resources are namespaced.
 |---|---|---|---|
 | `Tenant` | `ot` | Tenant on a fabric | No: ONES has no update call for description, quota or sharing. Spec is immutable. |
 | `GPUAllocation` | `oga` | Servers, CPU-only or GPU (whole-server), or GPUs (per-GPU) attached to a tenant, and DPU VFs assigned to it | Yes: add or remove servers, GPUs and VFs freely |
+| `ServerAllocation` | `osa` | The same as GPUAllocation, with a `type`: CPU or GPU servers | Yes, as GPUAllocation; `type` cannot change |
 | `VPCPeering` | `ovp` | Route leak between two VPCs | No: spec is immutable |
 
 Every resource reports a `Ready` condition. `kubectl get ot,oga,ovp` shows
@@ -256,43 +257,15 @@ The operator attaches listed servers and detaches servers it attached that
 are no longer listed. It tracks what it attached in
 `status.appliedServers`. A server attached to the tenant some other way (the
 ONES UI, another tool) is left alone and is never detached. A Tenant
-being deleted waits until every GPUAllocation that points to it is gone,
+being deleted waits until every GPUAllocation and ServerAllocation that points
+to it is gone,
 because ONES will not delete a tenant that still has servers.
 
-#### CPU-only and GPU servers
+#### CPU-only servers
 
-`GPUAllocation` attaches any server, with or without GPUs; the name comes from
-the GPU case. Attaching a server is what puts it in the tenant's VLAN and VNI,
-so it is also how a CPU-only server gets the tenant's network isolation. ONES
-does not require GPUs on the server.
-
-| Servers | Spec |
-|---|---|
-| CPU-only | `scope: WholeServer` (the default), servers by name, no `gpus` |
-| Whole GPU servers | The same; the tenant gets every GPU on each server |
-| Some GPUs of a shared server | `scope: ParticularGPU`, with `shared: true` and `gpus` |
-
-```yaml
-apiVersion: ones.aviznetworks.com/v1alpha1
-kind: GPUAllocation
-metadata:
-  name: tenant1-cpu-servers
-spec:
-  tenantRef: tenant1
-  servers:                  # CPU-only: no gpus; scope defaults to WholeServer
-  - name: cpu-node01
-  - name: cpu-node02
-```
-
-- A tenant can have several allocations, for example one for its CPU servers
-  now and one for GPU servers later. Each attaches and detaches only its own
-  servers, so deleting one leaves the other's servers attached.
-- `scope` cannot change once the allocation exists, so particular GPUs of a
-  shared server need an allocation of their own.
-- `maxGpusAllowed` is required and cannot change. CPU-only servers count no
-  GPUs; set it to the GPUs the tenant will get later, or `-1` for no limit.
-- With only CPU servers, the Tenant's `status.gpusAllocated` stays 0 and
-  `status.allottedServers` lists the servers.
+For servers without GPUs, use a [ServerAllocation](#serverallocation) with
+`type: CPU`. A GPUAllocation that lists servers without `gpus` attaches them
+the same way, and keeps working.
 
 `vfs` names VFs of the server's DPU by their host interface, `serverIf` (such
 as `eth17`) in `GET /fabrics/{fabric}/servers/{server}/vf-interfaces`. The
@@ -306,6 +279,56 @@ Ready=False with reason `InvalidSpec`; the other VFs are still assigned. A VF
 the operator assigned and that was freed outside it is assigned again. A VF
 put in the tenant some other way is left alone and never unassigned, and a VF
 is unassigned only while ONES lists it as the tenant's.
+
+### ServerAllocation
+
+```yaml
+apiVersion: ones.aviznetworks.com/v1alpha1
+kind: ServerAllocation
+metadata:
+  name: tenant1-cpu-servers
+spec:
+  tenantRef: tenant1        # a Tenant in the same namespace
+  type: CPU                 # CPU or GPU; cannot change
+  servers:
+  - name: cpu-node01
+  - name: cpu-node02
+```
+
+`ServerAllocation` does what GPUAllocation does, under a name that fits
+servers without GPUs, and with a `type` that states which servers these are.
+Attaching a server is what puts it in the tenant's VLAN and VNI, so it is how
+a server, with or without GPUs, gets the tenant's network isolation. ONES does
+not require GPUs on the server.
+
+| Intent | Spec |
+|---|---|
+| Servers without accelerators | `type: CPU`, servers by name |
+| Whole GPU servers | `type: GPU`, servers by name; the tenant gets every GPU on each server |
+| Some GPUs of a shared server | `type: GPU`, `scope: ParticularGPU`, with `shared: true` and `gpus` per server |
+
+The CRD rejects a spec that does not fit its type: `type: CPU` takes no `gpus`,
+no `shared: true` and no `scope: ParticularGPU`. The type does not change what
+is sent to ONES, which attaches both the same way; it makes the intent checked
+and visible in `kubectl get osa`. The operator does not check that a `type: CPU`
+server has no GPUs: ONES attaches the server with whatever GPUs it has, and
+counts them against the tenant's `maxGpusAllowed`.
+
+Everything else works as for [GPUAllocation](#gpuallocation): `vfs`,
+`status.appliedServers`, servers attached some other way, and deletion. The
+two kinds share one set of servers: the admission check and the controller
+treat a server listed in a GPUAllocation and in a ServerAllocation like one
+listed in two GPUAllocations.
+
+- A tenant can have several allocations, for example one with `type: CPU` now
+  and one with `type: GPU` when accelerators arrive. Each attaches and detaches
+  only its own servers, so deleting one leaves the other's servers attached.
+- `scope` cannot change once the allocation exists, so particular GPUs of a
+  shared server need an allocation of their own.
+- `maxGpusAllowed` is required and cannot change. CPU servers count no GPUs;
+  set it to the GPUs the tenant will get later, or `-1` for no limit.
+- With only CPU servers, the Tenant's `status.gpusAllocated` stays 0 and
+  `status.allottedServers` lists the servers.
 
 ### VPCPeering
 

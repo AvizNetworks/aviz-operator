@@ -41,12 +41,6 @@ import (
 
 // GPUAllocationReconciler attaches GPU servers, and optionally individual
 // GPUs, to a ONES tenant.
-//
-// Ownership: status.appliedServers records what this object attached. An
-// entry is written *before* the ONES call that attaches it, so a call that
-// times out after succeeding is still recognised as ours. A server that is
-// already attached to the tenant but not recorded is left alone, and never
-// detached. The VFs it assigns on those servers are recorded the same way.
 type GPUAllocationReconciler struct {
 	client.Client
 	Scheme *runtime.Scheme
@@ -58,13 +52,45 @@ type GPUAllocationReconciler struct {
 // +kubebuilder:rbac:groups=ones.aviznetworks.com,resources=gpuallocations/finalizers,verbs=update
 // +kubebuilder:rbac:groups=ones.aviznetworks.com,resources=tenants,verbs=get;list;watch
 
+func (r *GPUAllocationReconciler) allocations() *allocationReconciler {
+	return &allocationReconciler{Client: r.Client, ONES: r.ONES, kind: kindGPUAllocation,
+		newObject: func() onesv1alpha1.Allocation { return &onesv1alpha1.GPUAllocation{} }}
+}
+
 func (r *GPUAllocationReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
-	alloc := &onesv1alpha1.GPUAllocation{}
+	return r.allocations().Reconcile(ctx, req)
+}
+
+// SetupWithManager sets up the controller with the Manager.
+func (r *GPUAllocationReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	return r.allocations().setupWithManager(mgr, &onesv1alpha1.GPUAllocation{}, "gpuallocation")
+}
+
+// allocationReconciler attaches servers, and optionally individual GPUs, to a
+// ONES tenant for the allocation kinds, GPUAllocation and ServerAllocation:
+// both work the same way.
+//
+// Ownership: status.appliedServers records what this object attached. An
+// entry is written *before* the ONES call that attaches it, so a call that
+// times out after succeeding is still recognised as ours. A server that is
+// already attached to the tenant but not recorded is left alone, and never
+// detached. The VFs it assigns on those servers are recorded the same way.
+type allocationReconciler struct {
+	client.Client
+	ONES onesclient.API
+	// kind is the allocation kind this reconciler serves, and newObject
+	// returns an empty object of it.
+	kind      string
+	newObject func() onesv1alpha1.Allocation
+}
+
+func (r *allocationReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
+	alloc := r.newObject()
 	if err := r.Get(ctx, req.NamespacedName, alloc); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 
-	if !alloc.DeletionTimestamp.IsZero() {
+	if !alloc.GetDeletionTimestamp().IsZero() {
 		return r.reconcileDelete(ctx, alloc)
 	}
 
@@ -75,9 +101,9 @@ func (r *GPUAllocationReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 	}
 
 	tenant := &onesv1alpha1.Tenant{}
-	if err := r.Get(ctx, client.ObjectKey{Namespace: alloc.Namespace, Name: alloc.Spec.TenantRef}, tenant); err != nil {
+	if err := r.Get(ctx, client.ObjectKey{Namespace: alloc.GetNamespace(), Name: alloc.AllocationTenantRef()}, tenant); err != nil {
 		if apierrors.IsNotFound(err) {
-			return r.wait(ctx, alloc, reasonTenantNotFound, fmt.Sprintf("Tenant %q not found", alloc.Spec.TenantRef))
+			return r.wait(ctx, alloc, reasonTenantNotFound, fmt.Sprintf("Tenant %q not found", alloc.AllocationTenantRef()))
 		}
 		return ctrl.Result{}, err
 	}
@@ -92,15 +118,16 @@ func (r *GPUAllocationReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 	}
 	fabric, tname := tenant.Spec.Fabric, tenant.ONESName()
 
-	if alloc.Status.Fabric != "" && (alloc.Status.Fabric != fabric || alloc.Status.TenantName != tname) {
-		if len(alloc.Status.AppliedServers) > 0 {
+	st := alloc.AllocationStatus()
+	if st.Fabric != "" && (st.Fabric != fabric || st.TenantName != tname) {
+		if len(st.AppliedServers) > 0 {
 			return r.fail(ctx, alloc, reasonInvalidSpec, fmt.Sprintf(
-				"servers were attached to %s/%s but the Tenant now points at %s/%s; delete and recreate this GPUAllocation",
-				alloc.Status.Fabric, alloc.Status.TenantName, fabric, tname))
+				"servers were attached to %s/%s but the Tenant now points at %s/%s; delete and recreate this %s",
+				st.Fabric, st.TenantName, fabric, tname, r.kind))
 		}
 	}
-	if alloc.Status.Fabric != fabric || alloc.Status.TenantName != tname {
-		alloc.Status.Fabric, alloc.Status.TenantName = fabric, tname
+	if st.Fabric != fabric || st.TenantName != tname {
+		st.Fabric, st.TenantName = fabric, tname
 		if err := r.Status().Update(ctx, alloc); err != nil {
 			return ctrl.Result{}, err
 		}
@@ -120,26 +147,26 @@ func (r *GPUAllocationReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 		return r.wait(ctx, alloc, reasonTenantNotReady, fmt.Sprintf("tenant %s/%s not found in ONES", fabric, tname))
 	}
 
-	if err := r.apply(ctx, alloc, remote, alloc.Spec.Servers); err != nil {
+	if err := r.apply(ctx, alloc, remote, alloc.AllocationServers()); err != nil {
 		if _, invalid := errors.AsType[specError](err); invalid || onesclient.IsPermanent(err) {
 			return r.fail(ctx, alloc, reasonInvalidSpec, err.Error())
 		}
 		return r.fail(ctx, alloc, reasonONESError, err.Error())
 	}
 
-	alloc.Status.ObservedGeneration = alloc.Generation
-	setReady(&alloc.Status.Conditions, alloc.Generation, true, reasonReady, readyMessage(alloc))
+	alloc.AllocationStatus().ObservedGeneration = alloc.GetGeneration()
+	setReady(&alloc.AllocationStatus().Conditions, alloc.GetGeneration(), true, reasonReady, readyMessage(alloc))
 	return ctrl.Result{RequeueAfter: resyncInterval}, r.Status().Update(ctx, alloc)
 }
 
 // apply converges ONES on servers, the wanted servers, saving status after
 // each step. servers is passed rather than read from alloc.Spec: each status
 // update reloads alloc from the API server, spec included.
-func (r *GPUAllocationReconciler) apply(ctx context.Context, alloc *onesv1alpha1.GPUAllocation, remote *ones.Tenant,
+func (r *allocationReconciler) apply(ctx context.Context, alloc onesv1alpha1.Allocation, remote *ones.Tenant,
 	servers []onesv1alpha1.GPUServer) error {
 	log := logf.FromContext(ctx)
-	fabric, tname := alloc.Status.Fabric, alloc.Status.TenantName
-	perGPU := alloc.Spec.Scope == onesv1alpha1.AllocationScopeParticularGPU
+	fabric, tname := alloc.AllocationStatus().Fabric, alloc.AllocationStatus().TenantName
+	perGPU := alloc.AllocationScope() == onesv1alpha1.AllocationScopeParticularGPU
 	servers = slices.Clone(servers)
 
 	desired := map[string]onesv1alpha1.GPUServer{}
@@ -168,7 +195,7 @@ func (r *GPUAllocationReconciler) apply(ctx context.Context, alloc *onesv1alpha1
 	}
 
 	// 3. Detach servers that are no longer wanted.
-	for _, a := range slices.Clone(alloc.Status.AppliedServers) {
+	for _, a := range slices.Clone(alloc.AllocationStatus().AppliedServers) {
 		if _, ok := desired[a.Name]; ok {
 			continue
 		}
@@ -181,7 +208,7 @@ func (r *GPUAllocationReconciler) apply(ctx context.Context, alloc *onesv1alpha1
 				return fmt.Errorf("detach server %s: %w", a.Name, err)
 			}
 		}
-		alloc.Status.AppliedServers = slices.DeleteFunc(alloc.Status.AppliedServers,
+		alloc.AllocationStatus().AppliedServers = slices.DeleteFunc(alloc.AllocationStatus().AppliedServers,
 			func(x onesv1alpha1.AppliedServer) bool { return x.Name == a.Name })
 		if err := r.Status().Update(ctx, alloc); err != nil {
 			return err
@@ -198,7 +225,7 @@ func (r *GPUAllocationReconciler) apply(ctx context.Context, alloc *onesv1alpha1
 			continue
 		}
 		if idx < 0 {
-			alloc.Status.AppliedServers = append(alloc.Status.AppliedServers,
+			alloc.AllocationStatus().AppliedServers = append(alloc.AllocationStatus().AppliedServers,
 				onesv1alpha1.AppliedServer{Name: s.Name, ScaleUnitIndex: desired[s.Name].ScaleUnitIndex})
 			if err := r.Status().Update(ctx, alloc); err != nil {
 				return err
@@ -221,7 +248,7 @@ func (r *GPUAllocationReconciler) apply(ctx context.Context, alloc *onesv1alpha1
 			if idx < 0 {
 				continue // attached by something else; not ours to map
 			}
-			a := &alloc.Status.AppliedServers[idx]
+			a := &alloc.AllocationStatus().AppliedServers[idx]
 			add := without(s.GPUs, a.GPUs)
 			if len(add) == 0 {
 				continue
@@ -231,7 +258,7 @@ func (r *GPUAllocationReconciler) apply(ctx context.Context, alloc *onesv1alpha1
 			if err := r.Status().Update(ctx, alloc); err != nil {
 				return err
 			}
-			a = &alloc.Status.AppliedServers[appliedIndex(alloc, s.Name)]
+			a = &alloc.AllocationStatus().AppliedServers[appliedIndex(alloc, s.Name)]
 			log.Info("mapping GPUs", "server", s.Name, "gpus", add)
 			if err := r.modifyGPUs(ctx, fabric, tname, a.ScaleUnitIndex, s.Name, add, ones.GpuActionAdd); err != nil && !onesclient.IsConflict(err) {
 				return fmt.Errorf("map GPUs %v on %s: %w", add, s.Name, err)
@@ -245,11 +272,11 @@ func (r *GPUAllocationReconciler) apply(ctx context.Context, alloc *onesv1alpha1
 
 // unmapUnwantedGPUs unmaps the GPUs this allocation mapped that the spec no
 // longer lists.
-func (r *GPUAllocationReconciler) unmapUnwantedGPUs(ctx context.Context, alloc *onesv1alpha1.GPUAllocation,
+func (r *allocationReconciler) unmapUnwantedGPUs(ctx context.Context, alloc onesv1alpha1.Allocation,
 	desired map[string]onesv1alpha1.GPUServer) error {
-	fabric, tname := alloc.Status.Fabric, alloc.Status.TenantName
-	for i := range alloc.Status.AppliedServers {
-		a := &alloc.Status.AppliedServers[i]
+	fabric, tname := alloc.AllocationStatus().Fabric, alloc.AllocationStatus().TenantName
+	for i := range alloc.AllocationStatus().AppliedServers {
+		a := &alloc.AllocationStatus().AppliedServers[i]
 		want := desired[a.Name].GPUs
 		drop := without(a.GPUs, want)
 		if len(drop) == 0 {
@@ -275,13 +302,13 @@ func (r *GPUAllocationReconciler) unmapUnwantedGPUs(ctx context.Context, alloc *
 // before their server: ONES cannot unassign a VF once the server has left the
 // tenant. ONES's unassign call names no tenant, so a VF is unassigned only
 // while ONES lists it as this tenant's; otherwise just its record goes.
-func (r *GPUAllocationReconciler) unassignVFs(ctx context.Context, alloc *onesv1alpha1.GPUAllocation,
+func (r *allocationReconciler) unassignVFs(ctx context.Context, alloc onesv1alpha1.Allocation,
 	desired map[string]onesv1alpha1.GPUServer, attached map[string]bool) error {
-	fabric, tname := alloc.Status.Fabric, alloc.Status.TenantName
-	for i := range alloc.Status.AppliedServers {
-		server := alloc.Status.AppliedServers[i].Name
+	fabric, tname := alloc.AllocationStatus().Fabric, alloc.AllocationStatus().TenantName
+	for i := range alloc.AllocationStatus().AppliedServers {
+		server := alloc.AllocationStatus().AppliedServers[i].Name
 		var list *ones.VFInterfaceList
-		for _, vf := range slices.Clone(alloc.Status.AppliedServers[i].VFs) {
+		for _, vf := range slices.Clone(alloc.AllocationStatus().AppliedServers[i].VFs) {
 			if slices.Contains(desired[server].VFs, vf.Name) {
 				continue
 			}
@@ -318,14 +345,14 @@ func (r *GPUAllocationReconciler) unassignVFs(ctx context.Context, alloc *onesv1
 // attached. What ONES lists for each server decides what to do, so a VF freed
 // outside the operator is assigned again. A VF that cannot be assigned as
 // listed does not hold up the others.
-func (r *GPUAllocationReconciler) assignVFs(ctx context.Context, alloc *onesv1alpha1.GPUAllocation,
+func (r *allocationReconciler) assignVFs(ctx context.Context, alloc onesv1alpha1.Allocation,
 	servers []onesv1alpha1.GPUServer) error {
 	var invalid []string
 	for _, s := range servers {
 		if len(s.VFs) == 0 || appliedIndex(alloc, s.Name) < 0 {
 			continue // no VFs, or a server attached by something else
 		}
-		list, err := r.ONES.ListVFs(ctx, alloc.Status.Fabric, s.Name)
+		list, err := r.ONES.ListVFs(ctx, alloc.AllocationStatus().Fabric, s.Name)
 		if err != nil {
 			return fmt.Errorf("list VFs on %s: %w", s.Name, err)
 		}
@@ -347,10 +374,10 @@ func (r *GPUAllocationReconciler) assignVFs(ctx context.Context, alloc *onesv1al
 	return nil
 }
 
-func (r *GPUAllocationReconciler) assignVF(ctx context.Context, alloc *onesv1alpha1.GPUAllocation,
+func (r *allocationReconciler) assignVF(ctx context.Context, alloc onesv1alpha1.Allocation,
 	server, name string, vf ones.VFInterface, dpu string) error {
 	log := logf.FromContext(ctx)
-	tname := alloc.Status.TenantName
+	tname := alloc.AllocationStatus().TenantName
 	recorded := appliedVFIndex(alloc, server, name) >= 0
 	switch {
 	case vf.TenantName != "" && vf.TenantName != tname:
@@ -371,7 +398,7 @@ func (r *GPUAllocationReconciler) assignVF(ctx context.Context, alloc *onesv1alp
 	// The VF is free. Record it before assigning it, so that it is still
 	// unassigned later if the status update after the assignment fails.
 	if !recorded {
-		a := &alloc.Status.AppliedServers[appliedIndex(alloc, server)]
+		a := &alloc.AllocationStatus().AppliedServers[appliedIndex(alloc, server)]
 		a.VFs = append(a.VFs, onesv1alpha1.AppliedVF{Name: name, DPU: dpu, Interface: vf.IfName})
 		if err := r.Status().Update(ctx, alloc); err != nil {
 			return err
@@ -380,7 +407,7 @@ func (r *GPUAllocationReconciler) assignVF(ctx context.Context, alloc *onesv1alp
 	log.Info("assigning VF", "server", server, "vf", name)
 	// If another tenant took the VF since the list was read, the next pass
 	// sees it and drops the record.
-	res, err := r.ONES.AssignVF(ctx, alloc.Status.Fabric, server, name, tname)
+	res, err := r.ONES.AssignVF(ctx, alloc.AllocationStatus().Fabric, server, name, tname)
 	if err != nil {
 		return fmt.Errorf("assign VF %s on %s: %w", name, server, err)
 	}
@@ -390,14 +417,14 @@ func (r *GPUAllocationReconciler) assignVF(ctx context.Context, alloc *onesv1alp
 // saveVF records what ONES reported for a VF it has just assigned. The VF is
 // assigned whatever happens next, so an update that conflicts with another
 // change to the object is retried on a fresh copy rather than lost.
-func (r *GPUAllocationReconciler) saveVF(ctx context.Context, alloc *onesv1alpha1.GPUAllocation,
+func (r *allocationReconciler) saveVF(ctx context.Context, alloc onesv1alpha1.Allocation,
 	server, name string, res *ones.VFAssignment) error {
 	if res == nil {
 		return nil
 	}
-	set := func(a *onesv1alpha1.GPUAllocation) {
+	set := func(a onesv1alpha1.Allocation) {
 		if j := appliedVFIndex(a, server, name); j >= 0 {
-			v := &a.Status.AppliedServers[appliedIndex(a, server)].VFs[j]
+			v := &a.AllocationStatus().AppliedServers[appliedIndex(a, server)].VFs[j]
 			v.VLAN, v.VNI, v.Gateway = int32(res.VlanID), int32(res.VniID), res.Gateway
 			v.IPAddress, v.IPAssignStatus = res.IPAddress, res.IPAssignStatus
 		}
@@ -407,7 +434,7 @@ func (r *GPUAllocationReconciler) saveVF(ctx context.Context, alloc *onesv1alpha
 		return err
 	}
 	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
-		latest := &onesv1alpha1.GPUAllocation{}
+		latest := r.newObject()
 		if err := r.Get(ctx, client.ObjectKeyFromObject(alloc), latest); err != nil {
 			return err
 		}
@@ -416,17 +443,18 @@ func (r *GPUAllocationReconciler) saveVF(ctx context.Context, alloc *onesv1alpha
 			return err
 		}
 		// Keep the spec this pass is applying; take the saved status.
-		alloc.ResourceVersion, alloc.Status = latest.ResourceVersion, latest.Status
+		alloc.SetResourceVersion(latest.GetResourceVersion())
+		*alloc.AllocationStatus() = *latest.AllocationStatus()
 		return nil
 	})
 }
 
 // dropVF removes a VF from the allocation's records.
-func (r *GPUAllocationReconciler) dropVF(ctx context.Context, alloc *onesv1alpha1.GPUAllocation, server, name string) error {
+func (r *allocationReconciler) dropVF(ctx context.Context, alloc onesv1alpha1.Allocation, server, name string) error {
 	if appliedVFIndex(alloc, server, name) < 0 {
 		return nil
 	}
-	a := &alloc.Status.AppliedServers[appliedIndex(alloc, server)]
+	a := &alloc.AllocationStatus().AppliedServers[appliedIndex(alloc, server)]
 	a.VFs = slices.DeleteFunc(a.VFs, func(x onesv1alpha1.AppliedVF) bool { return x.Name == name })
 	return r.Status().Update(ctx, alloc)
 }
@@ -450,21 +478,21 @@ type specError string
 
 func (e specError) Error() string { return string(e) }
 
-func appliedVFIndex(a *onesv1alpha1.GPUAllocation, server, name string) int {
+func appliedVFIndex(a onesv1alpha1.Allocation, server, name string) int {
 	i := appliedIndex(a, server)
 	if i < 0 {
 		return -1
 	}
-	return slices.IndexFunc(a.Status.AppliedServers[i].VFs, func(x onesv1alpha1.AppliedVF) bool { return x.Name == name })
+	return slices.IndexFunc(a.AllocationStatus().AppliedServers[i].VFs, func(x onesv1alpha1.AppliedVF) bool { return x.Name == name })
 }
 
 // readyMessage sums up what the allocation holds, including VFs that ONES
 // assigned without an address.
-func readyMessage(a *onesv1alpha1.GPUAllocation) string {
-	msg := fmt.Sprintf("%d server(s) attached by this allocation", len(a.Status.AppliedServers))
+func readyMessage(a onesv1alpha1.Allocation) string {
+	msg := fmt.Sprintf("%d server(s) attached by this allocation", len(a.AllocationStatus().AppliedServers))
 	n := 0
 	var noAddress []string
-	for _, s := range a.Status.AppliedServers {
+	for _, s := range a.AllocationStatus().AppliedServers {
 		for _, v := range s.VFs {
 			n++
 			if strings.EqualFold(v.IPAssignStatus, "IP_ASSIGN_FAILED") {
@@ -481,13 +509,13 @@ func readyMessage(a *onesv1alpha1.GPUAllocation) string {
 	return msg
 }
 
-func (r *GPUAllocationReconciler) reconcileDelete(ctx context.Context, alloc *onesv1alpha1.GPUAllocation) (ctrl.Result, error) {
+func (r *allocationReconciler) reconcileDelete(ctx context.Context, alloc onesv1alpha1.Allocation) (ctrl.Result, error) {
 	if !controllerutil.ContainsFinalizer(alloc, finalizerName) {
 		return ctrl.Result{}, nil
 	}
-	if alloc.Status.Fabric != "" && len(alloc.Status.AppliedServers) > 0 {
-		setReady(&alloc.Status.Conditions, alloc.Generation, false, reasonDeleting, "detaching servers")
-		remote, err := r.ONES.GetTenant(ctx, alloc.Status.Fabric, alloc.Status.TenantName)
+	if alloc.AllocationStatus().Fabric != "" && len(alloc.AllocationStatus().AppliedServers) > 0 {
+		setReady(&alloc.AllocationStatus().Conditions, alloc.GetGeneration(), false, reasonDeleting, "detaching servers")
+		remote, err := r.ONES.GetTenant(ctx, alloc.AllocationStatus().Fabric, alloc.AllocationStatus().TenantName)
 		if err != nil {
 			return r.fail(ctx, alloc, reasonONESError, fmt.Sprintf("get tenant: %v", err))
 		}
@@ -512,7 +540,7 @@ func (r *GPUAllocationReconciler) reconcileDelete(ctx context.Context, alloc *on
 // any GPU in it is not mapped (as on a retry after an unmap whose status update
 // failed), so on that answer it unmaps them one at a time; for a single GPU
 // that answer means it is already unmapped.
-func (r *GPUAllocationReconciler) unmapGPUs(ctx context.Context, fabric, tenant, suIndex, server string, gpus []string) ([]string, error) {
+func (r *allocationReconciler) unmapGPUs(ctx context.Context, fabric, tenant, suIndex, server string, gpus []string) ([]string, error) {
 	gone := func(err error) bool {
 		return err == nil || onesclient.IsNotFound(err) || (len(gpus) == 1 && onesclient.IsNotAllocated(err))
 	}
@@ -534,7 +562,7 @@ func (r *GPUAllocationReconciler) unmapGPUs(ctx context.Context, fabric, tenant,
 	return done, nil
 }
 
-func (r *GPUAllocationReconciler) modifyGPUs(ctx context.Context, fabric, tenant, suIndex, server string, gpus []string, action ones.GpuAction) error {
+func (r *allocationReconciler) modifyGPUs(ctx context.Context, fabric, tenant, suIndex, server string, gpus []string, action ones.GpuAction) error {
 	// A status saved without the scale unit index means the default, "0":
 	// ONES refuses an empty one.
 	if suIndex == "" {
@@ -550,24 +578,24 @@ func (r *GPUAllocationReconciler) modifyGPUs(ctx context.Context, fabric, tenant
 }
 
 // conflict describes a server this allocation lists but may not take because
-// another GPUAllocation on the same fabric holds it, or "" when there is none.
-// The webhook rejects such a pair, but not when it was unreachable or when the
-// other allocation's Tenant did not exist yet. The allocation that attached
-// the server first keeps it, otherwise the older one; the other waits.
-func (r *GPUAllocationReconciler) conflict(ctx context.Context, alloc *onesv1alpha1.GPUAllocation, fabric, tname string) (string, error) {
-	var list onesv1alpha1.GPUAllocationList
-	if err := r.List(ctx, &list); err != nil {
+// another allocation, GPUAllocation or ServerAllocation, on the same fabric
+// holds it, or "" when there is none. The webhook rejects such a pair, but not
+// when it was unreachable or when the other allocation's Tenant did not exist
+// yet. The allocation that attached the server first keeps it, otherwise the
+// older one; the other waits.
+func (r *allocationReconciler) conflict(ctx context.Context, alloc onesv1alpha1.Allocation, fabric, tname string) (string, error) {
+	list, err := listAllocations(ctx, r.Client, "")
+	if err != nil {
 		return "", err
 	}
-	for i := range list.Items {
-		o := &list.Items[i]
-		if o.UID == alloc.UID || !o.DeletionTimestamp.IsZero() {
+	for _, o := range list {
+		if o.GetUID() == alloc.GetUID() || !o.GetDeletionTimestamp().IsZero() {
 			continue
 		}
-		oFabric, oTenant := o.Status.Fabric, o.Status.TenantName
+		oFabric, oTenant := o.AllocationStatus().Fabric, o.AllocationStatus().TenantName
 		if oFabric == "" {
 			var t onesv1alpha1.Tenant
-			if err := r.Get(ctx, client.ObjectKey{Namespace: o.Namespace, Name: o.Spec.TenantRef}, &t); err != nil {
+			if err := r.Get(ctx, client.ObjectKey{Namespace: o.GetNamespace(), Name: o.AllocationTenantRef()}, &t); err != nil {
 				if apierrors.IsNotFound(err) {
 					continue
 				}
@@ -578,16 +606,17 @@ func (r *GPUAllocationReconciler) conflict(ctx context.Context, alloc *onesv1alp
 		if oFabric != fabric {
 			continue
 		}
-		for _, s := range alloc.Spec.Servers {
+		for _, s := range alloc.AllocationServers() {
 			if appliedIndex(alloc, s.Name) >= 0 || (appliedIndex(o, s.Name) < 0 && !older(o, alloc)) {
 				continue
 			}
-			for _, other := range o.Spec.Servers {
+			for _, other := range o.AllocationServers() {
 				if other.Name != s.Name {
 					continue
 				}
 				if why := s.ConflictWith(other, tname == oTenant); why != "" {
-					return fmt.Sprintf("server %q is already in GPUAllocation %s/%s %s", s.Name, o.Namespace, o.Name, why), nil
+					return fmt.Sprintf("server %q is already in %s %s/%s %s",
+						s.Name, o.AllocationKind(), o.GetNamespace(), o.GetName(), why), nil
 				}
 			}
 		}
@@ -596,21 +625,22 @@ func (r *GPUAllocationReconciler) conflict(ctx context.Context, alloc *onesv1alp
 }
 
 // older reports whether a was created before b, by name when at the same time.
-func older(a, b *onesv1alpha1.GPUAllocation) bool {
-	if !a.CreationTimestamp.Equal(&b.CreationTimestamp) {
-		return a.CreationTimestamp.Before(&b.CreationTimestamp)
+func older(a, b onesv1alpha1.Allocation) bool {
+	at, bt := a.GetCreationTimestamp(), b.GetCreationTimestamp()
+	if !at.Equal(&bt) {
+		return at.Before(&bt)
 	}
-	return a.Namespace+"/"+a.Name < b.Namespace+"/"+b.Name
+	return a.GetNamespace()+"/"+a.GetName() < b.GetNamespace()+"/"+b.GetName()
 }
 
-func (r *GPUAllocationReconciler) wait(ctx context.Context, a *onesv1alpha1.GPUAllocation, reason, msg string) (ctrl.Result, error) {
-	setReady(&a.Status.Conditions, a.Generation, false, reason, msg)
+func (r *allocationReconciler) wait(ctx context.Context, a onesv1alpha1.Allocation, reason, msg string) (ctrl.Result, error) {
+	setReady(&a.AllocationStatus().Conditions, a.GetGeneration(), false, reason, msg)
 	return ctrl.Result{RequeueAfter: pollInterval}, r.updateStatus(ctx, a)
 }
 
-func (r *GPUAllocationReconciler) fail(ctx context.Context, a *onesv1alpha1.GPUAllocation, reason, msg string) (ctrl.Result, error) {
-	logf.FromContext(ctx).Info("GPU allocation not ready", "reason", reason, "message", msg)
-	setReady(&a.Status.Conditions, a.Generation, false, reason, msg)
+func (r *allocationReconciler) fail(ctx context.Context, a onesv1alpha1.Allocation, reason, msg string) (ctrl.Result, error) {
+	logf.FromContext(ctx).Info("allocation not ready", "kind", r.kind, "reason", reason, "message", msg)
+	setReady(&a.AllocationStatus().Conditions, a.GetGeneration(), false, reason, msg)
 	after := errorInterval
 	if reason == reasonInvalidSpec {
 		after = resyncInterval
@@ -618,7 +648,7 @@ func (r *GPUAllocationReconciler) fail(ctx context.Context, a *onesv1alpha1.GPUA
 	return ctrl.Result{RequeueAfter: after}, r.updateStatus(ctx, a)
 }
 
-func (r *GPUAllocationReconciler) updateStatus(ctx context.Context, a *onesv1alpha1.GPUAllocation) error {
+func (r *allocationReconciler) updateStatus(ctx context.Context, a onesv1alpha1.Allocation) error {
 	err := r.Status().Update(ctx, a)
 	if apierrors.IsNotFound(err) {
 		return nil
@@ -626,8 +656,8 @@ func (r *GPUAllocationReconciler) updateStatus(ctx context.Context, a *onesv1alp
 	return err
 }
 
-func appliedIndex(a *onesv1alpha1.GPUAllocation, name string) int {
-	return slices.IndexFunc(a.Status.AppliedServers, func(x onesv1alpha1.AppliedServer) bool { return x.Name == name })
+func appliedIndex(a onesv1alpha1.Allocation, name string) int {
+	return slices.IndexFunc(a.AllocationStatus().AppliedServers, func(x onesv1alpha1.AppliedServer) bool { return x.Name == name })
 }
 
 // without returns the items of a that are not in b, in a's order.
@@ -641,29 +671,60 @@ func without(a, b []string) []string {
 	return out
 }
 
-// SetupWithManager sets up the controller with the Manager.
-func (r *GPUAllocationReconciler) SetupWithManager(mgr ctrl.Manager) error {
-	if err := mgr.GetFieldIndexer().IndexField(context.Background(), &onesv1alpha1.GPUAllocation{}, tenantRefIndex,
-		func(o client.Object) []string { return []string{o.(*onesv1alpha1.GPUAllocation).Spec.TenantRef} }); err != nil {
+// setupWithManager sets up the controller for obj's kind with the Manager.
+func (r *allocationReconciler) setupWithManager(mgr ctrl.Manager, obj onesv1alpha1.Allocation, name string) error {
+	if err := mgr.GetFieldIndexer().IndexField(context.Background(), obj, tenantRefIndex,
+		func(o client.Object) []string { return []string{o.(onesv1alpha1.Allocation).AllocationTenantRef()} }); err != nil {
 		return err
 	}
 	return ctrl.NewControllerManagedBy(mgr).
-		For(&onesv1alpha1.GPUAllocation{}).
+		For(obj).
 		// Wake allocations when their Tenant changes, e.g. becomes Ready.
 		Watches(&onesv1alpha1.Tenant{}, handler.EnqueueRequestsFromMapFunc(r.allocationsForTenant)).
-		Named("gpuallocation").
+		Named(name).
 		Complete(r)
 }
 
-func (r *GPUAllocationReconciler) allocationsForTenant(ctx context.Context, o client.Object) []reconcile.Request {
-	var list onesv1alpha1.GPUAllocationList
-	if err := r.List(ctx, &list, client.InNamespace(o.GetNamespace()),
-		client.MatchingFields{tenantRefIndex: o.GetName()}); err != nil {
+func (r *allocationReconciler) allocationsForTenant(ctx context.Context, o client.Object) []reconcile.Request {
+	list, err := listAllocations(ctx, r.Client, r.kind, client.InNamespace(o.GetNamespace()),
+		client.MatchingFields{tenantRefIndex: o.GetName()})
+	if err != nil {
 		return nil
 	}
-	reqs := make([]reconcile.Request, 0, len(list.Items))
-	for _, a := range list.Items {
-		reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&a)})
+	reqs := make([]reconcile.Request, 0, len(list))
+	for _, a := range list {
+		reqs = append(reqs, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(a)})
 	}
 	return reqs
+}
+
+// Allocation kinds.
+const (
+	kindGPUAllocation    = "GPUAllocation"
+	kindServerAllocation = "ServerAllocation"
+)
+
+// listAllocations lists the allocations of kind, or of both kinds when kind is
+// "".
+func listAllocations(ctx context.Context, c client.Reader, kind string, opts ...client.ListOption) ([]onesv1alpha1.Allocation, error) {
+	var out []onesv1alpha1.Allocation
+	if kind == "" || kind == kindGPUAllocation {
+		var l onesv1alpha1.GPUAllocationList
+		if err := c.List(ctx, &l, opts...); err != nil {
+			return nil, err
+		}
+		for i := range l.Items {
+			out = append(out, &l.Items[i])
+		}
+	}
+	if kind == "" || kind == kindServerAllocation {
+		var l onesv1alpha1.ServerAllocationList
+		if err := c.List(ctx, &l, opts...); err != nil {
+			return nil, err
+		}
+		for i := range l.Items {
+			out = append(out, &l.Items[i])
+		}
+	}
+	return out, nil
 }

@@ -75,7 +75,9 @@ spec:
               servers:
                 description: Servers is the desired set of servers.
                 items:
-                  description: GPUServer is one GPU server attached to the tenant.
+                  description: |-
+                    GPUServer is one server attached to the tenant, by a GPUAllocation or a
+                    ServerAllocation.
                   properties:
                     gpus:
                       description: |-
@@ -136,7 +138,9 @@ spec:
               rule: self.scope != 'ParticularGPU' || self.servers.all(s, has(s.gpus)
                 && size(s.gpus) > 0)
           status:
-            description: GPUAllocationStatus defines the observed state of GPUAllocation.
+            description: |-
+              GPUAllocationStatus defines the observed state of a GPUAllocation or a
+              ServerAllocation.
             properties:
               appliedServers:
                 description: |-
@@ -144,8 +148,8 @@ spec:
                   detaches only what is recorded here.
                 items:
                   description: |-
-                    AppliedServer records a server, and the GPUs on it, that this
-                    GPUAllocation attached in ONES.
+                    AppliedServer records a server, and the GPUs on it, that this allocation
+                    attached in ONES.
                   properties:
                     gpus:
                       items:
@@ -156,12 +160,11 @@ spec:
                     scaleUnitIndex:
                       type: string
                     vfs:
-                      description: |-
-                        VFs are the VFs this GPUAllocation assigned to the tenant on this
-                        server.
+                      description: VFs are the VFs this allocation assigned to the
+                        tenant on this server.
                       items:
                         description: |-
-                          AppliedVF records a VF that a GPUAllocation assigned to its tenant, with the
+                          AppliedVF records a VF that an allocation assigned to its tenant, with the
                           tenant network ONES put it in.
                         properties:
                           dpu:

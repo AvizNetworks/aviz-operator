@@ -14,6 +14,7 @@ rules:
   - ones.aviznetworks.com
   resources:
   - gpuallocations
+  - serverallocations
   - tenants
   - vpcpeerings
   verbs:
@@ -28,6 +29,7 @@ rules:
   - ones.aviznetworks.com
   resources:
   - gpuallocations/finalizers
+  - serverallocations/finalizers
   - tenants/finalizers
   - vpcpeerings/finalizers
   verbs:
@@ -36,6 +38,7 @@ rules:
   - ones.aviznetworks.com
   resources:
   - gpuallocations/status
+  - serverallocations/status
   - tenants/status
   - vpcpeerings/status
   verbs:

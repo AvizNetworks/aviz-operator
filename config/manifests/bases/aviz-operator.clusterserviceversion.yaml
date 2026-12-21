@@ -26,6 +26,14 @@ spec:
       kind: GPUAllocation
       name: gpuallocations.ones.aviznetworks.com
       version: v1alpha1
+    - description: |-
+        ServerAllocation attaches servers, CPU or GPU, to a Tenant, and with type
+        GPU optionally individual GPUs. It does what GPUAllocation does, under a
+        name that also fits servers without GPUs.
+      displayName: Server Allocation
+      kind: ServerAllocation
+      name: serverallocations.ones.aviznetworks.com
+      version: v1alpha1
     - description: Tenant is a ONES Spectrum-X tenant on one fabric.
       displayName: Tenant
       kind: Tenant

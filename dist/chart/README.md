@@ -13,6 +13,7 @@ from OperatorHub instead (see [OpenShift](#openshift)).
 |---|---|
 | `Tenant` (`ot`) | A tenant on a fabric |
 | `GPUAllocation` (`oga`) | Whole servers, CPU-only or GPU, or particular GPUs, attached to a tenant |
+| `ServerAllocation` (`osa`) | The same, with a `type`: CPU or GPU servers attached to a tenant |
 | `VPCPeering` (`ovp`) | A route leak between two VPCs, such as a tenant VPC and storage |
 
 ## Requirements
@@ -174,17 +175,20 @@ spec:
     - name: hgx-su00-h01
 ```
 
-`cpu-servers.yaml`: CPU-only servers join a tenant the same way, listed with
-no GPUs. Attaching a server is what puts it in the tenant's network; ONES does
-not need GPUs on it and counts none against `maxGpusAllowed`.
+`cpu-servers.yaml`: servers without accelerators join a tenant with a
+ServerAllocation of type `CPU`. Attaching a server is what puts it in the
+tenant's network; ONES does not need GPUs on it and counts none against
+`maxGpusAllowed`. A ServerAllocation of type `GPU` takes the same fields as the
+GPUAllocation examples here.
 
 ```yaml
 apiVersion: ones.aviznetworks.com/v1alpha1
-kind: GPUAllocation
+kind: ServerAllocation
 metadata:
   name: tenant1-cpu-servers
 spec:
   tenantRef: tenant1
+  type: CPU
   servers:
     - name: cpu-node01
     - name: cpu-node02
@@ -284,11 +288,12 @@ The Secret and your objects stay as they are.
 
 3. Only to remove everything: the CRDs stay after an uninstall, so that a
    reinstall keeps your objects. Deleting them also deletes every remaining
-   Tenant, GPUAllocation and VPCPeering in the cluster, without changing ONES.
+   Tenant, GPUAllocation, ServerAllocation and VPCPeering in the cluster,
+   without changing ONES.
 
    ```sh
    kubectl delete crd tenants.ones.aviznetworks.com gpuallocations.ones.aviznetworks.com \
-     vpcpeerings.ones.aviznetworks.com
+     serverallocations.ones.aviznetworks.com vpcpeerings.ones.aviznetworks.com
    kubectl delete namespace aviz-operator-system
    ```
 

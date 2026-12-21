@@ -230,6 +230,14 @@ func main() {
 		setupLog.Error(err, "Failed to create controller", "controller", "gpuallocation")
 		os.Exit(1)
 	}
+	if err := (&controller.ServerAllocationReconciler{
+		Client: mgr.GetClient(),
+		Scheme: mgr.GetScheme(),
+		ONES:   onesAPI,
+	}).SetupWithManager(mgr); err != nil {
+		setupLog.Error(err, "Failed to create controller", "controller", "serverallocation")
+		os.Exit(1)
+	}
 	if err := (&controller.VPCPeeringReconciler{
 		Client: mgr.GetClient(),
 		Scheme: mgr.GetScheme(),
@@ -242,9 +250,10 @@ func main() {
 	// with `make run`, which has no webhook certificate.
 	if os.Getenv("ENABLE_WEBHOOKS") != "false" {
 		for kind, setup := range map[string]func(ctrl.Manager) error{
-			"Tenant":        webhookv1alpha1.SetupTenantWebhookWithManager,
-			"GPUAllocation": webhookv1alpha1.SetupGPUAllocationWebhookWithManager,
-			"VPCPeering":    webhookv1alpha1.SetupVPCPeeringWebhookWithManager,
+			"Tenant":           webhookv1alpha1.SetupTenantWebhookWithManager,
+			"GPUAllocation":    webhookv1alpha1.SetupGPUAllocationWebhookWithManager,
+			"ServerAllocation": webhookv1alpha1.SetupServerAllocationWebhookWithManager,
+			"VPCPeering":       webhookv1alpha1.SetupVPCPeeringWebhookWithManager,
 		} {
 			if err := setup(mgr); err != nil {
 				setupLog.Error(err, "Failed to create webhook", "webhook", kind)

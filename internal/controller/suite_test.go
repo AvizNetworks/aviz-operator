@@ -99,6 +99,7 @@ var _ = BeforeSuite(func() {
 	Expect(err).NotTo(HaveOccurred())
 	Expect((&TenantReconciler{Client: mgr.GetClient(), Scheme: mgr.GetScheme(), ONES: fakeAPI}).SetupWithManager(mgr)).To(Succeed())
 	Expect((&GPUAllocationReconciler{Client: mgr.GetClient(), Scheme: mgr.GetScheme(), ONES: fakeAPI}).SetupWithManager(mgr)).To(Succeed())
+	Expect((&ServerAllocationReconciler{Client: mgr.GetClient(), Scheme: mgr.GetScheme(), ONES: fakeAPI}).SetupWithManager(mgr)).To(Succeed())
 	Expect((&VPCPeeringReconciler{Client: mgr.GetClient(), Scheme: mgr.GetScheme(), ONES: fakeAPI}).SetupWithManager(mgr)).To(Succeed())
 	go func() {
 		defer GinkgoRecover()

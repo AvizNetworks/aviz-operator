@@ -43,9 +43,9 @@ func SetupGPUAllocationWebhookWithManager(mgr ctrl.Manager) error {
 // +kubebuilder:webhook:path=/validate-ones-aviznetworks-com-v1alpha1-gpuallocation,mutating=false,failurePolicy=fail,sideEffects=None,groups=ones.aviznetworks.com,resources=gpuallocations,verbs=create,versions=v1alpha1,name=vgpuallocation-v1alpha1.kb.io,admissionReviewVersions=v1
 // +kubebuilder:webhook:path=/validate-ones-aviznetworks-com-v1alpha1-gpuallocation,mutating=false,failurePolicy=ignore,sideEffects=None,groups=ones.aviznetworks.com,resources=gpuallocations,verbs=update,versions=v1alpha1,name=vgpuallocation-update-v1alpha1.kb.io,admissionReviewVersions=v1
 
-// GPUAllocationValidator rejects a server that another GPUAllocation on the
-// same fabric already lists, since the two would attach and detach it against
-// each other. Two allocations may list the same server only for different
+// GPUAllocationValidator rejects a server that another allocation,
+// GPUAllocation or ServerAllocation, on the same fabric already lists, since
+// the two would attach and detach it against each other. Two allocations may list the same server only for different
 // tenants, both marking it shared, with no GPU in common.
 type GPUAllocationValidator struct {
 	Client client.Reader
@@ -71,10 +71,16 @@ func (v *GPUAllocationValidator) ValidateDelete(context.Context, *onesv1alpha1.G
 }
 
 func (v *GPUAllocationValidator) validate(ctx context.Context, a *onesv1alpha1.GPUAllocation) (admission.Warnings, error) {
+	return validateAllocation(ctx, v.Client, a)
+}
+
+// validateAllocation rejects a server of a that another allocation,
+// GPUAllocation or ServerAllocation, on the same fabric already lists.
+func validateAllocation(ctx context.Context, c client.Reader, a onesv1alpha1.Allocation) (admission.Warnings, error) {
 	// One List rather than a Get per allocation, so that the check stays well
 	// inside the webhook timeout with many allocations.
 	var tenants onesv1alpha1.TenantList
-	if err := v.Client.List(ctx, &tenants); err != nil {
+	if err := c.List(ctx, &tenants); err != nil {
 		return nil, err
 	}
 	byKey := make(map[client.ObjectKey]*onesv1alpha1.Tenant, len(tenants.Items))
@@ -84,11 +90,11 @@ func (v *GPUAllocationValidator) validate(ctx context.Context, a *onesv1alpha1.G
 	// target returns the fabric and ONES tenant an allocation applies to: the
 	// ones recorded in its status once it has attached anything, otherwise its
 	// Tenant's. Both are empty when the Tenant does not exist.
-	target := func(o *onesv1alpha1.GPUAllocation) (string, string) {
-		if o.Status.Fabric != "" {
-			return o.Status.Fabric, o.Status.TenantName
+	target := func(o onesv1alpha1.Allocation) (string, string) {
+		if st := o.AllocationStatus(); st.Fabric != "" {
+			return st.Fabric, st.TenantName
 		}
-		if t, ok := byKey[client.ObjectKey{Namespace: o.Namespace, Name: o.Spec.TenantRef}]; ok {
+		if t, ok := byKey[client.ObjectKey{Namespace: o.GetNamespace(), Name: o.AllocationTenantRef()}]; ok {
 			return t.Spec.Fabric, t.ONESName()
 		}
 		return "", ""
@@ -97,31 +103,52 @@ func (v *GPUAllocationValidator) validate(ctx context.Context, a *onesv1alpha1.G
 	fabric, tenant := target(a)
 	if fabric == "" {
 		return admission.Warnings{fmt.Sprintf(
-			"Tenant %q not found in namespace %q; servers are attached once it exists", a.Spec.TenantRef, a.Namespace)}, nil
+			"Tenant %q not found in namespace %q; servers are attached once it exists", a.AllocationTenantRef(), a.GetNamespace())}, nil
 	}
-	var list onesv1alpha1.GPUAllocationList
-	if err := v.Client.List(ctx, &list); err != nil {
+	list, err := listAllocations(ctx, c)
+	if err != nil {
 		return nil, err
 	}
-	for i := range list.Items {
-		o := &list.Items[i]
-		if sameObject(o, a) || !o.DeletionTimestamp.IsZero() {
+	for _, o := range list {
+		// The same name may be used once by each kind.
+		if (o.AllocationKind() == a.AllocationKind() && sameObject(o, a)) || !o.GetDeletionTimestamp().IsZero() {
 			continue
 		}
 		oFabric, oTenant := target(o)
 		if oFabric != fabric {
 			continue
 		}
-		for _, s := range a.Spec.Servers {
-			for _, other := range o.Spec.Servers {
+		for _, s := range a.AllocationServers() {
+			for _, other := range o.AllocationServers() {
 				if s.Name != other.Name {
 					continue
 				}
 				if why := s.ConflictWith(other, tenant == oTenant); why != "" {
-					return nil, fmt.Errorf("server %q is already in GPUAllocation %s/%s %s", s.Name, o.Namespace, o.Name, why)
+					return nil, fmt.Errorf("server %q is already in %s %s/%s %s",
+						s.Name, o.AllocationKind(), o.GetNamespace(), o.GetName(), why)
 				}
 			}
 		}
 	}
 	return nil, nil
+}
+
+// listAllocations lists every GPUAllocation and ServerAllocation.
+func listAllocations(ctx context.Context, c client.Reader) ([]onesv1alpha1.Allocation, error) {
+	var gpu onesv1alpha1.GPUAllocationList
+	if err := c.List(ctx, &gpu); err != nil {
+		return nil, err
+	}
+	var srv onesv1alpha1.ServerAllocationList
+	if err := c.List(ctx, &srv); err != nil {
+		return nil, err
+	}
+	out := make([]onesv1alpha1.Allocation, 0, len(gpu.Items)+len(srv.Items))
+	for i := range gpu.Items {
+		out = append(out, &gpu.Items[i])
+	}
+	for i := range srv.Items {
+		out = append(out, &srv.Items[i])
+	}
+	return out, nil
 }

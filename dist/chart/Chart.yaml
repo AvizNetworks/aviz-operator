@@ -60,6 +60,11 @@ annotations:
       name: gpuallocations.ones.aviznetworks.com
       displayName: GPU allocation
       description: GPU servers, or individual GPUs, attached to a tenant
+    - kind: ServerAllocation
+      version: v1alpha1
+      name: serverallocations.ones.aviznetworks.com
+      displayName: Server allocation
+      description: Servers, CPU or GPU, attached to a tenant
     - kind: VPCPeering
       version: v1alpha1
       name: vpcpeerings.ones.aviznetworks.com
@@ -84,6 +89,16 @@ annotations:
         servers:
           - name: hgx-su00-h00
           - name: hgx-su00-h01
+    - apiVersion: ones.aviznetworks.com/v1alpha1
+      kind: ServerAllocation
+      metadata:
+        name: tenant1-cpu-servers
+      spec:
+        tenantRef: tenant1
+        type: CPU
+        servers:
+          - name: cpu-node01
+          - name: cpu-node02
     - apiVersion: ones.aviznetworks.com/v1alpha1
       kind: VPCPeering
       metadata:
