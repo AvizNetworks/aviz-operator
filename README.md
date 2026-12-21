@@ -304,15 +304,16 @@ not require GPUs on the server.
 | Intent | Spec |
 |---|---|
 | Servers without accelerators | `type: CPU`, servers by name |
-| Whole GPU servers | `type: GPU`, servers by name; the tenant gets every GPU on each server |
+| Whole GPU servers | `type: GPU`, servers by name; whether the tenant also gets the servers' GPUs depends on the fabric (the Tenant's `status.gpusAllocated` shows it) |
 | Some GPUs of a shared server | `type: GPU`, `scope: ParticularGPU`, with `shared: true` and `gpus` per server |
 
 The CRD rejects a spec that does not fit its type: `type: CPU` takes no `gpus`,
 no `shared: true` and no `scope: ParticularGPU`. The type does not change what
 is sent to ONES, which attaches both the same way; it makes the intent checked
 and visible in `kubectl get osa`. The operator does not check that a `type: CPU`
-server has no GPUs: ONES attaches the server with whatever GPUs it has, and
-counts them against the tenant's `maxGpusAllowed`.
+server has no GPUs. Whether ONES also gives the tenant a whole server's GPUs,
+and counts them against `maxGpusAllowed`, depends on the fabric; the Tenant's
+`status.gpusAllocated` shows what it did.
 
 Everything else works as for [GPUAllocation](#gpuallocation): `vfs`,
 `status.appliedServers`, servers attached some other way, and deletion. The
