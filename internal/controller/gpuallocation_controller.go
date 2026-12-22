@@ -43,8 +43,11 @@ import (
 // GPUs, to a ONES tenant.
 type GPUAllocationReconciler struct {
 	client.Client
-	Scheme *runtime.Scheme
-	ONES   onesclient.API
+	// APIReader reads every namespace. The cache behind Client holds only the
+	// allowed ones.
+	APIReader client.Reader
+	Scheme    *runtime.Scheme
+	ONES      onesclient.API
 }
 
 // +kubebuilder:rbac:groups=ones.aviznetworks.com,resources=gpuallocations,verbs=get;list;watch;create;update;patch;delete
@@ -53,7 +56,7 @@ type GPUAllocationReconciler struct {
 // +kubebuilder:rbac:groups=ones.aviznetworks.com,resources=tenants,verbs=get;list;watch
 
 func (r *GPUAllocationReconciler) allocations() *allocationReconciler {
-	return &allocationReconciler{Client: r.Client, ONES: r.ONES, kind: kindGPUAllocation,
+	return &allocationReconciler{Client: r.Client, APIReader: r.APIReader, ONES: r.ONES, kind: kindGPUAllocation,
 		newObject: func() onesv1alpha1.Allocation { return &onesv1alpha1.GPUAllocation{} }}
 }
 
@@ -77,7 +80,10 @@ func (r *GPUAllocationReconciler) SetupWithManager(mgr ctrl.Manager) error {
 // detached. The VFs it assigns on those servers are recorded the same way.
 type allocationReconciler struct {
 	client.Client
-	ONES onesclient.API
+	// APIReader reads every namespace. The cache behind Client holds only the
+	// allowed ones.
+	APIReader client.Reader
+	ONES      onesclient.API
 	// kind is the allocation kind this reconciler serves, and newObject
 	// returns an empty object of it.
 	kind      string
@@ -582,9 +588,10 @@ func (r *allocationReconciler) modifyGPUs(ctx context.Context, fabric, tenant, s
 // holds it, or "" when there is none. The webhook rejects such a pair, but not
 // when it was unreachable or when the other allocation's Tenant did not exist
 // yet. The allocation that attached the server first keeps it, otherwise the
-// older one; the other waits.
+// older one; the other waits. Allocations in namespaces the operator ignores
+// count too: their servers stay attached in ONES.
 func (r *allocationReconciler) conflict(ctx context.Context, alloc onesv1alpha1.Allocation, fabric, tname string) (string, error) {
-	list, err := listAllocations(ctx, r.Client, "")
+	list, err := listAllocations(ctx, r.APIReader, "")
 	if err != nil {
 		return "", err
 	}
@@ -595,7 +602,7 @@ func (r *allocationReconciler) conflict(ctx context.Context, alloc onesv1alpha1.
 		oFabric, oTenant := o.AllocationStatus().Fabric, o.AllocationStatus().TenantName
 		if oFabric == "" {
 			var t onesv1alpha1.Tenant
-			if err := r.Get(ctx, client.ObjectKey{Namespace: o.GetNamespace(), Name: o.AllocationTenantRef()}, &t); err != nil {
+			if err := r.APIReader.Get(ctx, client.ObjectKey{Namespace: o.GetNamespace(), Name: o.AllocationTenantRef()}, &t); err != nil {
 				if apierrors.IsNotFound(err) {
 					continue
 				}

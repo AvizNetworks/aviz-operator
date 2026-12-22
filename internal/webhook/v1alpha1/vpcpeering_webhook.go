@@ -29,9 +29,10 @@ import (
 )
 
 // SetupVPCPeeringWebhookWithManager registers the webhook for VPCPeering in the manager.
-func SetupVPCPeeringWebhookWithManager(mgr ctrl.Manager) error {
+// It accepts objects in the given namespaces only.
+func SetupVPCPeeringWebhookWithManager(mgr ctrl.Manager, namespaces []string) error {
 	return ctrl.NewWebhookManagedBy(mgr, &onesv1alpha1.VPCPeering{}).
-		WithValidator(&VPCPeeringValidator{Client: mgr.GetAPIReader()}).
+		WithValidator(&VPCPeeringValidator{Client: mgr.GetAPIReader(), Namespaces: namespaces}).
 		Complete()
 }
 
@@ -43,10 +44,15 @@ func SetupVPCPeeringWebhookWithManager(mgr ctrl.Manager) error {
 // the storage VPC is whatever the fabric reports, so such a name may be valid.
 type VPCPeeringValidator struct {
 	Client client.Reader
+	// Namespaces are those the operator manages objects in.
+	Namespaces []string
 }
 
 // ValidateCreate implements admission.Validator.
 func (v *VPCPeeringValidator) ValidateCreate(ctx context.Context, p *onesv1alpha1.VPCPeering) (admission.Warnings, error) {
+	if err := checkNamespace(p, v.Namespaces); err != nil {
+		return nil, err
+	}
 	var warnings admission.Warnings
 	for _, vpc := range []string{p.Spec.VPC, p.Spec.PeerVPC} {
 		if !onesVPCName(p.Spec.Fabric, vpc) {

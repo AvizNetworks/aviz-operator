@@ -46,6 +46,7 @@ type TenantReconciler struct {
 // +kubebuilder:rbac:groups=ones.aviznetworks.com,resources=tenants/finalizers,verbs=update
 // +kubebuilder:rbac:groups=ones.aviznetworks.com,resources=gpuallocations,verbs=get;list;watch
 // +kubebuilder:rbac:groups=ones.aviznetworks.com,resources=serverallocations,verbs=get;list;watch
+// +kubebuilder:rbac:groups=ones.aviznetworks.com,resources=fabricnetworkpolicies,verbs=get;list;watch
 
 func (r *TenantReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	log := logf.FromContext(ctx)
@@ -152,6 +153,17 @@ func (r *TenantReconciler) reconcileDelete(ctx context.Context, tenant, base *on
 	}
 
 	if tenant.Spec.DeletionPolicy != onesv1alpha1.DeletionPolicyRetain && r.ownsRemote(tenant) {
+		// ONES refuses to delete a tenant that a network policy names.
+		var policies onesv1alpha1.FabricNetworkPolicyList
+		if err := r.List(ctx, &policies,
+			client.MatchingFields{policyTenantIndex: tenant.Spec.Fabric + "/" + tenant.ONESName()}); err != nil {
+			return ctrl.Result{}, err
+		}
+		if n := len(policies.Items); n > 0 {
+			setReady(&tenant.Status.Conditions, tenant.Generation, false, reasonDeleting,
+				fmt.Sprintf("waiting for %d FabricNetworkPolicy(s) naming this tenant to be deleted", n))
+			return ctrl.Result{RequeueAfter: pollInterval}, r.patchStatus(ctx, tenant, base)
+		}
 		log.Info("deleting ONES tenant", "fabric", tenant.Spec.Fabric, "tenant", tenant.ONESName())
 		if err := r.ONES.DeleteTenant(ctx, tenant.Spec.Fabric, tenant.ONESName()); err != nil && !onesclient.IsNotFound(err) {
 			return r.onesError(ctx, tenant, base, fmt.Sprintf("delete tenant: %v", err))

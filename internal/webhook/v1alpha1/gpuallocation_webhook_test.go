@@ -27,7 +27,7 @@ import (
 
 func allocation(name, tenantRef string, servers ...onesv1alpha1.GPUServer) *onesv1alpha1.GPUAllocation {
 	return &onesv1alpha1.GPUAllocation{
-		ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: name},
+		ObjectMeta: metav1.ObjectMeta{Namespace: defaultNamespace, Name: name},
 		Spec:       onesv1alpha1.GPUAllocationSpec{TenantRef: tenantRef, Servers: servers},
 	}
 }
@@ -42,7 +42,7 @@ var _ = Describe("GPUAllocation Webhook", func() {
 	var validator GPUAllocationValidator
 
 	BeforeEach(func() {
-		validator = GPUAllocationValidator{Client: k8sClient}
+		validator = GPUAllocationValidator{Client: k8sClient, Namespaces: testNamespaces}
 	})
 
 	It("rejects a server another allocation on the fabric already lists", func() {

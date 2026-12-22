@@ -32,8 +32,11 @@ import (
 // checked by the CRD and changes nothing in what is sent to ONES.
 type ServerAllocationReconciler struct {
 	client.Client
-	Scheme *runtime.Scheme
-	ONES   onesclient.API
+	// APIReader reads every namespace. The cache behind Client holds only the
+	// allowed ones.
+	APIReader client.Reader
+	Scheme    *runtime.Scheme
+	ONES      onesclient.API
 }
 
 // +kubebuilder:rbac:groups=ones.aviznetworks.com,resources=serverallocations,verbs=get;list;watch;create;update;patch;delete
@@ -42,7 +45,7 @@ type ServerAllocationReconciler struct {
 // +kubebuilder:rbac:groups=ones.aviznetworks.com,resources=tenants,verbs=get;list;watch
 
 func (r *ServerAllocationReconciler) allocations() *allocationReconciler {
-	return &allocationReconciler{Client: r.Client, ONES: r.ONES, kind: kindServerAllocation,
+	return &allocationReconciler{Client: r.Client, APIReader: r.APIReader, ONES: r.ONES, kind: kindServerAllocation,
 		newObject: func() onesv1alpha1.Allocation { return &onesv1alpha1.ServerAllocation{} }}
 }
 

@@ -27,7 +27,7 @@ import (
 
 func serverAllocation(name, tenantRef string, servers ...onesv1alpha1.GPUServer) *onesv1alpha1.ServerAllocation {
 	return &onesv1alpha1.ServerAllocation{
-		ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: name},
+		ObjectMeta: metav1.ObjectMeta{Namespace: defaultNamespace, Name: name},
 		Spec: onesv1alpha1.ServerAllocationSpec{
 			TenantRef: tenantRef, Type: onesv1alpha1.ServerTypeGPU, Servers: servers,
 		},
@@ -39,8 +39,8 @@ var _ = Describe("ServerAllocation Webhook", func() {
 	var gpuValidator GPUAllocationValidator
 
 	BeforeEach(func() {
-		validator = ServerAllocationValidator{Client: k8sClient}
-		gpuValidator = GPUAllocationValidator{Client: k8sClient}
+		validator = ServerAllocationValidator{Client: k8sClient, Namespaces: testNamespaces}
+		gpuValidator = GPUAllocationValidator{Client: k8sClient, Namespaces: testNamespaces}
 	})
 
 	It("rejects a server that the other kind already lists", func() {

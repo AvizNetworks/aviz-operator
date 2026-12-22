@@ -3,7 +3,7 @@ module github.com/aviznetworks/aviz-operator
 go 1.26.0
 
 require (
-	github.com/aviznetworks/ones-gfx-sdk/ones-gfx-sdk-go v0.0.0-20261104121258-d9f46a1295bf
+	github.com/aviznetworks/ones-gfx-sdk/ones-gfx-sdk-go v0.0.0-20261215202154-66e3501a90e4
 	github.com/onsi/ginkgo/v2 v2.27.4
 	github.com/onsi/gomega v1.39.0
 	github.com/prometheus/client_golang v1.24.0

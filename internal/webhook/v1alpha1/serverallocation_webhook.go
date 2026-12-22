@@ -28,11 +28,12 @@ import (
 )
 
 // SetupServerAllocationWebhookWithManager registers the webhook for ServerAllocation in the manager.
-func SetupServerAllocationWebhookWithManager(mgr ctrl.Manager) error {
+// It accepts objects in the given namespaces only.
+func SetupServerAllocationWebhookWithManager(mgr ctrl.Manager, namespaces []string) error {
 	return ctrl.NewWebhookManagedBy(mgr, &onesv1alpha1.ServerAllocation{}).
 		// The API reader, not the cache: it is current, and works before the
 		// cache has started.
-		WithValidator(&ServerAllocationValidator{Client: mgr.GetAPIReader()}).
+		WithValidator(&ServerAllocationValidator{Client: mgr.GetAPIReader(), Namespaces: namespaces}).
 		Complete()
 }
 
@@ -48,11 +49,13 @@ func SetupServerAllocationWebhookWithManager(mgr ctrl.Manager) error {
 // the same rules as GPUAllocationValidator. The CRD checks the type rules.
 type ServerAllocationValidator struct {
 	Client client.Reader
+	// Namespaces are those the operator manages objects in.
+	Namespaces []string
 }
 
 // ValidateCreate implements admission.Validator.
 func (v *ServerAllocationValidator) ValidateCreate(ctx context.Context, a *onesv1alpha1.ServerAllocation) (admission.Warnings, error) {
-	return validateAllocation(ctx, v.Client, a)
+	return validateAllocation(ctx, v.Client, v.Namespaces, a)
 }
 
 // ValidateUpdate checks the servers only when they change, so that metadata
@@ -61,7 +64,7 @@ func (v *ServerAllocationValidator) ValidateUpdate(ctx context.Context, old, a *
 	if !a.DeletionTimestamp.IsZero() || equality.Semantic.DeepEqual(old.Spec.Servers, a.Spec.Servers) {
 		return nil, nil
 	}
-	return validateAllocation(ctx, v.Client, a)
+	return validateAllocation(ctx, v.Client, v.Namespaces, a)
 }
 
 // ValidateDelete allows every deletion.

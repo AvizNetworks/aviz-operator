@@ -11,7 +11,8 @@
 [![License](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
 
 A Kubernetes operator for **Aviz ONES AI** fabrics. You declare
-ONES tenants, GPU server allocations and VPC peerings as Kubernetes objects,
+ONES tenants, GPU server allocations, VPC peerings and network policies as
+Kubernetes objects,
 and the operator creates, updates and deletes them in ONES
 through the [ONES GFX Go SDK](https://github.com/AvizNetworks/ones-gfx-sdk).
 
@@ -44,7 +45,7 @@ Samples for every resource are in [`config/samples/`](config/samples/).
 
 ## What this version does
 
-Version 0.1.x manages three kinds of ONES objects from Kubernetes. Every
+Version 0.2.x manages four kinds of ONES objects from Kubernetes. Every
 resource reports a `Ready` condition with the state ONES reports.
 
 - **Tenants** (`Tenant`): creates and deletes ONES tenants on a fabric, with
@@ -67,6 +68,13 @@ resource reports a `Ready` condition with the state ONES reports.
   VPC, so the tenant reaches storage, or with another tenant's VPC; ONES
   configures the route leak on the fabric. Deleting the object removes the
   peering.
+- **Network policy** (`FabricNetworkPolicy`): allows or denies traffic from a
+  tenant, or a service (a set of endpoints) in a tenant, to another tenant or
+  service, optionally only some protocols and ports. ONES configures the route
+  leaks and the ACLs on the switches and DPUs. Changing the spec replaces the
+  ONES policy; deleting the object removes it.
+- **Allowed namespaces**: manages objects only in the namespaces an admin
+  allows, by default its own. See [Allowed namespaces](#allowed-namespaces).
 - **Admission checks**: requests ONES would refuse, such as invalid names, a
   missing GPU quota or a server that two tenants would fight over, are rejected
   when they are applied. See [Admission checks](#admission-checks).
@@ -93,7 +101,7 @@ resource reports a `Ready` condition with the state ONES reports.
   managed in ONES. Kubernetes Services of type `LoadBalancer`, BGP, and CNI
   integration are not provided.
 - **Work with more than one ONES.** One installation manages one ONES, for
-  all namespaces of the cluster.
+  the [namespaces you allow](#allowed-namespaces).
 - **Run on Arm nodes.** The image is built for `amd64` only.
 
 Known ONES behaviour to plan for:
@@ -108,6 +116,29 @@ Known ONES behaviour to plan for:
 - VF assignment needs Fabric Manager 4.5.0. The operator reaches the VF calls
   on FM itself, port 8443 of the ONES host, and ONES takes about 30 seconds to
   assign or unassign each VF.
+- Network policies need a Fabric Manager with the network policy API, and
+  port rules (`spec.rules`) the FM build of 8 December 2026 or later and a
+  fabric with DPUs; elsewhere ONES refuses rules (`reason=InvalidSpec`). ONES
+  keeps one policy per pair of tenants and refuses a second, which then shows
+  `reason=AlreadyExists`.
+- ONES joins only tenants it has configured on the fabric, which it does once
+  a tenant first has servers. Until then the policy, or a change to it, waits
+  with `reason=TenantNotReady`, and the ONES policy stays as it is.
+- ONES can add to a network policy but not replace it, so the operator applies
+  a change to the source, destination or rules by deleting the ONES policy and
+  creating it again. The traffic it allows is cut meanwhile; each ONES policy
+  call takes from one to about ten minutes, and the operator works on up to
+  four policies at once.
+- The operator checks the policy's rules against ONES every five minutes, or
+  as often as `ONES_RESYNC_INTERVAL` says.
+  Rules changed in ONES directly are reported, not put back:
+  `reason=Drifted`, and the message lists the rules only in ONES and only in
+  the spec. To keep the ONES rules, add them to the spec; the operator accepts
+  that without making the policy again. To go back to the spec's rules,
+  delete the policy in ONES, and the operator creates it again.
+- ONES applies a network policy to the DPU VFs its tenants have when the
+  policy is created. A VF assigned later is not covered until the policy is
+  created again, for example by changing its spec.
 - ONES refuses to delete a tenant while any of the fabric's DPUs is
   unreachable; the operator keeps retrying, and the delete completes once the
   DPU is back.
@@ -128,7 +159,7 @@ flowchart TB
         api["Kubernetes API<br/>resources and status"]
         subgraph op["aviz-operator pod"]
             wh["Admission webhooks<br/>refuse bad specs"]
-            ctl["Controllers<br/>Tenant, GPUAllocation,<br/>VPCPeering"]
+            ctl["Controllers<br/>Tenant, GPUAllocation,<br/>VPCPeering, FabricNetworkPolicy"]
             oc["ONES client (SDK)<br/>session renewal,<br/>optional mTLS"]
             mon["ONES monitor<br/>aviz_operator_ones_up"]
         end
@@ -198,8 +229,15 @@ The other two controllers follow the same pattern:
   On deletion it removes the peering only if ONES has it and it joins the
   spec's VPCs (the storage VPC may be spelled `<fabric>-Storage` or
   `<fabric>-Storage-VPC`); a peering that joins other VPCs is left alone.
-- **Deleting a Tenant** waits until its GPUAllocations are gone, deletes the
-  tenant in ONES, and then removes the finalizer.
+- **FabricNetworkPolicy** waits for its tenants to exist in ONES, creates the
+  policy, and is Ready once ONES lists it with the spec's source and
+  destination. If the source, destination or rules changed since the operator
+  made the policy, it deletes and recreates it; other changes, such as
+  `deletionPolicy`, do not touch ONES. On deletion it removes the policy if ONES
+  has it.
+- **Deleting a Tenant** waits until its GPUAllocations, and the
+  FabricNetworkPolicies naming it, are gone, deletes the tenant in ONES, and
+  then removes the finalizer.
 
 ## Custom resources
 
@@ -211,8 +249,9 @@ API group `ones.aviznetworks.com/v1alpha1`. All resources are namespaced.
 | `GPUAllocation` | `oga` | Servers, CPU-only or GPU (whole-server), or GPUs (per-GPU) attached to a tenant, and DPU VFs assigned to it | Yes: add or remove servers, GPUs and VFs freely |
 | `ServerAllocation` | `osa` | The same as GPUAllocation, with a `type`: CPU or GPU servers | Yes, as GPUAllocation; `type` cannot change |
 | `VPCPeering` | `ovp` | Route leak between two VPCs | No: spec is immutable |
+| `FabricNetworkPolicy` | `onp` | Network policy between tenants or services | Yes: the operator recreates the ONES policy. `fabric` and `policyName` are immutable |
 
-Every resource reports a `Ready` condition. `kubectl get ot,oga,ovp` shows
+Every resource reports a `Ready` condition. `kubectl get ot,oga,ovp,onp` shows
 status columns.
 
 ### Tenant
@@ -354,11 +393,42 @@ To find the names: a tenant's VPC is `vpc` in
 `<tenant>-<fabric>-north-south`), and the fabric's default storage VPC is
 `defaultStorageName` in `GET /fabrics`.
 
+### FabricNetworkPolicy
+
+```yaml
+apiVersion: ones.aviznetworks.com/v1alpha1
+kind: FabricNetworkPolicy
+metadata:
+  name: tenant1-to-tenant2-db
+spec:
+  fabric: Fab101
+  # policyName: tenant1-to-tenant2-db   # defaults to metadata.name, at most 24 characters
+  source:
+    type: Tenant            # every workload in the tenant
+    tenantName: tenant1
+  destination:
+    type: Service           # only these endpoints of the tenant
+    tenantName: tenant2
+    serviceName: db
+    endpoints: [10.20.1.21]
+  rules:                    # omit to allow all traffic
+  - protocol: TCP           # TCP, UDP or ICMP
+    port: "5432"            # a port or a range such as "8000-8080"
+    action: Allow           # or Deny
+```
+
+`tenantName` is the tenant's name in ONES, like `vpc` in a VPCPeering. Each
+side is a whole tenant or a service in a tenant, so a policy can join two
+tenants, a tenant and a service, or two services of one tenant or of two. It is
+a ONES policy, enforced on the fabric's switches and DPUs, not a Kubernetes
+NetworkPolicy. Without `rules`, a policy allows all traffic between its sides.
+
 ### Admission checks
 
 A validating webhook rejects, when an object is created or its servers
 change:
 
+- any object outside the [allowed namespaces](#allowed-namespaces);
 - a Tenant whose ONES name (`spec.tenantName`, or the object name) ONES would
   refuse: it must start with a letter, have at most 12 characters, and contain
   only letters, digits, `-` and `_`;
@@ -368,6 +438,10 @@ change:
   cluster already manages, since deleting either would delete it;
 - a VPCPeering whose ONES peering, by name or by VPC pair, another VPCPeering
   already manages;
+- a FabricNetworkPolicy whose ONES name (`spec.policyName`, or the object name)
+  is over 24 characters or has characters other than letters, digits, `-` and
+  `_`, or whose ONES policy another FabricNetworkPolicy on the fabric already
+  manages;
 - a GPUAllocation server that another GPUAllocation on the same fabric
   already lists. Two allocations may share a server only for different
   tenants, both with `shared: true`, and without a GPU in common.
@@ -380,17 +454,21 @@ A GPUAllocation whose Tenant does not exist yet is accepted with a warning.
 Deletions and metadata updates are never checked, so cleanup cannot be
 blocked. If the webhook cannot be reached, creates fail and updates go
 through. Either way the controller does not attach a server that another
-GPUAllocation holds: it sets Ready=False, reason=ServerConflict, and waits. The CRDs also reject a VPCPeering with `vpc` equal to `peerVpc`.
+GPUAllocation holds: it sets Ready=False, reason=ServerConflict, and waits. The CRDs also reject a VPCPeering with `vpc` equal to `peerVpc`, and a
+FabricNetworkPolicy side or rule ONES would refuse, such as a Service without
+endpoints or an ICMP rule with a port.
 `ENABLE_WEBHOOKS=false` turns the webhooks off, for example with `make run`.
 
 ### Existing ONES objects
 
-If a Tenant or VPCPeering with the same name already exists in ONES, the
-operator will not take it over. Instead it sets `Ready=False`,
+If a Tenant, VPCPeering or FabricNetworkPolicy with the same name already
+exists in ONES, the operator will not take it over. Instead it sets `Ready=False`,
 `reason=AlreadyExists`, and deleting the Kubernetes object leaves the ONES
 object untouched. To manage it, add the annotation
 `ones.aviznetworks.com/adopt: "true"`. Add `deletionPolicy: Retain` too if
-deleting the Kubernetes object should keep the ONES object.
+deleting the Kubernetes object should keep the ONES object. A VPC peering
+that ONES made for a network policy is never taken over by a VPCPeering, even
+with the annotation.
 
 ## Connecting to ONES
 
@@ -405,8 +483,10 @@ deployment loads them from the Secret `ones-credentials`:
 | `ONES_INSECURE` | no | `true` skips TLS certificate verification (self-signed certificates) |
 | `ONES_CA_FILE` | no | PEM CA bundle to verify ONES against, instead of the system roots. Not with `ONES_INSECURE` |
 | `ONES_CLIENT_CERT_FILE`, `ONES_CLIENT_KEY_FILE` | no | PEM client certificate and key for mutual TLS, set together |
-| `ONES_CALL_TIMEOUT` | no | Timeout for each ONES call, Go duration, default `5m` |
+| `ONES_CALL_TIMEOUT` | no | Timeout for each ONES call, Go duration, default `15m` |
+| `ONES_RESYNC_INTERVAL` | no | How often each Ready object is checked against ONES, Go duration, default `5m`, at least `30s` |
 | `ONES_SIMULATOR` | no | `true` runs against an in-memory ONES; the other settings are not needed |
+| `ONES_ALLOWED_NAMESPACES` | no | Namespaces whose objects the operator manages, separated by commas. Default: only the operator's own. See [Allowed namespaces](#allowed-namespaces) |
 
 The operator logs in on its first call, renews the ONES token shortly before
 it expires, and logs in again if ONES rejects the session. Logins use the
@@ -429,6 +509,64 @@ Every minute the operator checks that ONES answers and accepts its login. The
 result is the metric `aviz_operator_ones_up` (1 or 0), and each change is
 logged ("ONES is reachable" / "ONES is not reachable"). It does not affect
 readiness: the controllers keep retrying while ONES is down.
+
+### Allowed namespaces
+
+The operator acts on every object with its own ONES login, so whoever can
+create a Tenant, GPUAllocation, VPCPeering or FabricNetworkPolicy in a namespace
+it manages controls the whole fabric. By default it manages only its own namespace. It ignores
+objects anywhere else, and the admission webhooks reject new ones.
+
+To use other namespaces, list them all in `ones-credentials`, including the
+operator's own if you use it, then restart the operator. List only namespaces
+where every user with edit rights may change the fabric (on OpenShift, see
+below). Create each namespace before you list it, and keep it while it is
+listed: on OpenShift any user can create a project with an unused name and
+becomes its admin.
+
+```sh
+kubectl -n aviz-operator-system patch secret ones-credentials --type=merge \
+  -p '{"stringData":{"ONES_ALLOWED_NAMESPACES":"aviz-operator-system,fabric-admins"}}'
+kubectl -n aviz-operator-system delete pod -l control-plane=controller-manager   # OLM would undo a rollout restart
+```
+
+**Upgrading from operator v0.1.0** (charts 0.1.0 and 0.1.1), which managed
+every namespace: run
+`kubectl get ot,oga,ovp -A` and list the namespaces you keep objects in before
+you upgrade. Objects in other namespaces stay in ONES, but the operator no
+longer updates them, and deleting one waits until its namespace is listed. The
+operator names such objects in its log when it starts.
+
+### OpenShift and other OLM installs
+
+OLM, which installs operators on OpenShift, adds the operator's resources to
+the built-in `admin`, `edit` and `view` roles. So every user who can edit a
+project can create these objects in it. The operator ignores them outside the
+allowed namespaces, but in an allowed namespace they act on ONES. This comes
+from OLM and affects every operator it installs with namespaced resources:
+Red Hat's [CVE-2026-133354](https://access.redhat.com/security/cve/cve-2026-133354).
+
+To remove the permission, a cluster admin turns off OLM role aggregation on an
+OpenShift release that has the setting (see Red Hat's bulletin
+[RHSB-2026-022](https://access.redhat.com/security/vulnerabilities/RHSB-2026-022)).
+Clusters installed with OpenShift 5.1 or later have it off already. It applies
+to every OLM operator on the cluster.
+
+```yaml
+apiVersion: operators.coreos.com/v1
+kind: OLMConfig
+metadata:
+  name: cluster
+spec:
+  features:
+    roleAggregation:
+      disable: true
+```
+
+Then grant access where it is wanted with the operator's own roles, such as
+`aviz-operator-tenant-editor-role`, bound in an allowed namespace. Installs
+with Helm or `install.yaml` do not use OLM, and no built-in role includes these
+resources.
 
 ### Simulator
 
@@ -519,7 +657,7 @@ kubectl -n aviz-operator-system create secret generic ones-credentials \
   --from-literal=ONES_PASSWORD=<password> \
   --from-literal=ONES_INSECURE=true
 make deploy IMG=<registry>/aviz-operator:<tag>     # needs cert-manager; on OpenShift use make deploy-openshift
-kubectl apply -k config/samples/                  # edit the samples first
+kubectl apply -n aviz-operator-system -k config/samples/   # edit the samples first
 ```
 
 The admission webhooks need a serving certificate. `make deploy` gets it from
@@ -531,7 +669,8 @@ nothing extra is needed on OpenShift.
 `dist/install.yaml` and `dist/install-openshift.yaml`. The Secret still has to
 be created separately.
 
-To run locally against your current kubeconfig:
+To run locally against your current kubeconfig, managing the namespace `default`
+unless `ONES_ALLOWED_NAMESPACES` is set:
 
 ```sh
 make install
@@ -551,19 +690,26 @@ make lint
 `make test` runs against an in-memory ONES. `make test-ones` runs the same
 controllers against a real ONES and **changes it**: it creates a tenant
 `e2e-NNNN`, attaches a server with a GPUAllocation and then with a
-ServerAllocation of type CPU, peers the tenant's VPC, checks ONES after each
-step, and deletes it all again (also when a step fails). It takes about
-ten minutes.
+ServerAllocation of type CPU, peers the tenant's VPC, creates two more
+tenants `e2e-NNNN-a` and `e2e-NNNN-b` and checks that a network policy between
+them waits for ONES to configure them, checks ONES after each step, and
+deletes it all again (also when a step fails). With
+`ONES_TEST_POLICY_TENANTS` it also creates, changes, drifts, keeps, adopts and deletes
+a network policy between those two configured tenants, which must have no
+policy between them; its rules need a fabric with DPUs. It takes about
+twenty minutes.
 
 ```sh
 ONES_HOST=https://<ones-host> ONES_USERNAME=<user> ONES_PASSWORD=<password> ONES_INSECURE=true \
 ONES_TEST_FABRIC=<fabric> \
 ONES_TEST_SERVER=<a server not attached to any tenant> \
 ONES_TEST_PEER_VPC=<fabric>-Storage-VPC \
+ONES_TEST_POLICY_TENANTS=<tenant>,<tenant> \
 make test-ones
 ```
 
-Without `ONES_TEST_PEER_VPC` the peering steps are skipped.
+Without `ONES_TEST_PEER_VPC` the peering steps are skipped, and without
+`ONES_TEST_POLICY_TENANTS` the steps that create a network policy in ONES.
 
 Layout:
 
