@@ -18,8 +18,10 @@ package onesclient
 
 import (
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -107,5 +109,53 @@ func TestGetTenantIPPool(t *testing.T) {
 	}
 	if _, err := c.GetTenantIPPool(ctx, "old", "t1"); !IsIPAMUnsupported(err) {
 		t.Errorf("GetTenantIPPool(old) error = %v, want IPAM unsupported", err)
+	}
+}
+
+// TestEnableDHCP checks that the switch sends only DHCP on, without force, and
+// that ONES's refusal is told apart from a failure to answer.
+func TestEnableDHCP(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == loginPath {
+			_, _ = w.Write([]byte(`{"data":{"message":"ok","token":"token-1","isPwdResetNeeded":false}}`))
+			return
+		}
+		if r.Method != http.MethodPatch || r.URL.RawQuery != "" {
+			t.Errorf("switch sent %s %s?%s, want PATCH without a query", r.Method, r.URL.Path, r.URL.RawQuery)
+		}
+		body, _ := io.ReadAll(r.Body)
+		if got, want := strings.TrimSpace(string(body)), `{"enableIpam":true,"dhcp":{"enabled":true}}`; got != want {
+			t.Errorf("switch sent body %s, want %s", got, want)
+		}
+		switch r.URL.Path {
+		case "/fabrics/ok/ipam/config":
+			_, _ = w.Write([]byte(`{"status":"success","data":{"fabricName":"ok","enableIpam":true,` +
+				`"static":{"enabled":false},"dhcp":{"enabled":true,"leaseTimeSeconds":7200}}}`))
+		case "/fabrics/managed/ipam/config":
+			w.WriteHeader(http.StatusConflict)
+			_, _ = w.Write([]byte(`{"status":"error","message":"The fabric is managed by ONES.",` +
+				`"error":{"code":"FABRIC_NOT_EXTERNALLY_MANAGED","detail":"The fabric is managed by ONES."}}`))
+		case "/fabrics/down/ipam/config":
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = w.Write([]byte(`{"status":"error","message":"An unexpected error occurred."}`))
+		default:
+			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	c := newTestClient(t, srv.URL)
+	c.c.GetTransport().SetFMDirectURL(srv.URL)
+	ctx := context.Background()
+
+	if err := c.EnableDHCP(ctx, "ok"); err != nil {
+		t.Fatalf("EnableDHCP(ok) = %v", err)
+	}
+	if err := c.EnableDHCP(ctx, "managed"); !IsRefused(err) || errorCode(err) != "FABRIC_NOT_EXTERNALLY_MANAGED" {
+		t.Errorf("EnableDHCP(managed) = %v, want ONES's refusal FABRIC_NOT_EXTERNALLY_MANAGED", err)
+	}
+	if err := c.EnableDHCP(ctx, "down"); err == nil || IsRefused(err) {
+		t.Errorf("EnableDHCP(down) = %v, want a failure that is not a refusal", err)
 	}
 }

@@ -24,8 +24,8 @@ import (
 	"github.com/aviznetworks/ones-gfx-sdk/ones-gfx-sdk-go/ones"
 )
 
-// The IPAM reads go to FM's own port, as the SDK routes them. The operator
-// never changes IPAM: it is a fabric-wide setting, made in ONES.
+// The IPAM calls go to FM's own port, as the SDK routes them. The one change
+// the operator makes is EnableDHCP, for the fabrics an admin lists.
 
 // GetIPAMConfig returns how the fabric assigns server addresses.
 func (o *Client) GetIPAMConfig(ctx context.Context, fabric string) (*ones.IpamConfig, error) {
@@ -65,6 +65,32 @@ func (o *Client) GetTenantIPPool(ctx context.Context, fabric, tenant string) (*o
 	return &l.Pool, nil
 }
 
+// EnableDHCP turns the fabric's IPAM on in DHCP mode. ONES keeps its saved
+// lease time. The change is never forced past ONES's checks.
+func (o *Client) EnableDHCP(ctx context.Context, fabric string) error {
+	cfg := ones.IpamConfig{EnableIpam: true, Dhcp: &ones.IpamDhcpConfig{Enabled: true}}
+	err := o.call(func(cl *ones.Client) error {
+		_, err := ones.UpdateIpamConfig(ctx, cl, fabric, cfg, false)
+		return err
+	})
+	if routeMissing(err) {
+		return errIPAMUnsupported
+	}
+	return err
+}
+
+// IsRefused reports whether ONES answered the request with a refusal (HTTP
+// 4xx), so that sending it again would be refused again, rather than failing
+// to answer, as on a timeout or a 5xx.
+func IsRefused(err error) bool {
+	var b *ones.BadRequestError
+	var nf *ones.NotFoundError
+	var c *ones.ConflictError
+	var a *ones.AuthenticationError
+	var v *ones.ValidationError
+	return errors.As(err, &b) || errors.As(err, &nf) || errors.As(err, &c) || errors.As(err, &a) || errors.As(err, &v)
+}
+
 // IsIPAMUnsupported reports whether err says that the Fabric Manager has no
 // IPAM API.
 func IsIPAMUnsupported(err error) bool { return errors.Is(err, errIPAMUnsupported) }
@@ -78,3 +104,4 @@ func (unconfigured) GetIPAMConfig(context.Context, string) (*ones.IpamConfig, er
 func (unconfigured) GetTenantIPPool(context.Context, string, string) (*ones.IpamPoolSummary, error) {
 	return nil, ErrNotConfigured
 }
+func (unconfigured) EnableDHCP(context.Context, string) error { return ErrNotConfigured }

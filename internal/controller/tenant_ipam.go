@@ -18,7 +18,12 @@ package controller
 
 import (
 	"context"
+	"os"
+	"slices"
+	"strings"
+	"sync"
 	"time"
+	"unicode"
 
 	"github.com/aviznetworks/ones-gfx-sdk/ones-gfx-sdk-go/ones"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
@@ -27,9 +32,18 @@ import (
 	"github.com/aviznetworks/aviz-operator/internal/onesclient"
 )
 
-// ipamReadTimeout bounds each IPAM read. The reads only fill status, so a slow
-// FM must not hold up the tenant.
+// ipamReadTimeout bounds each IPAM call. The calls only fill status, or switch
+// a fabric to DHCP, so a slow FM must not hold up the tenant.
 const ipamReadTimeout = 30 * time.Second
+
+// dhcpFabricsEnv is the ones-credentials key that lists the fabrics, by their
+// ONES names, whose IPAM the operator switches to DHCP.
+const dhcpFabricsEnv = "ONES_IPAM_DHCP_FABRICS"
+
+// dhcpSwitched holds the fabrics this operator process has switched to DHCP,
+// or is switching: each listed fabric is switched once after a start, so that
+// IPAM turned off in ONES afterwards stays off until the next start.
+var dhcpSwitched sync.Map
 
 // recordIPAM fills status.ipam. The pools come with the tenant ONES reported.
 // The fabric's mode and the pool's counters take a read each, made when the
@@ -77,6 +91,13 @@ func (r *TenantReconciler) readIPAM(ctx context.Context, tenant *onesv1alpha1.Te
 		log.Info("Could not read the fabric's IPAM configuration; keeping the last one", "fabric", fabric, "error", err.Error())
 		return
 	}
+	if ipamMode(cfg) == onesv1alpha1.IPAMModeOff && switchToDHCP(ctx, r.ONES, fabric) {
+		rctx, cancel := context.WithTimeout(ctx, ipamReadTimeout)
+		defer cancel()
+		if c, err := r.ONES.GetIPAMConfig(rctx, fabric); err == nil {
+			cfg = c
+		}
+	}
 	ipam.Mode = ipamMode(cfg)
 	if ipam.Mode == onesv1alpha1.IPAMModeOff {
 		ipam.Allocated, ipam.Allocatable = nil, nil
@@ -97,6 +118,36 @@ func (r *TenantReconciler) readIPAM(ctx context.Context, tenant *onesv1alpha1.Te
 			ipam.Pool = pool.Cidr
 		}
 	}
+}
+
+// switchToDHCP turns IPAM on in DHCP mode for a fabric listed in
+// ONES_IPAM_DHCP_FABRICS whose IPAM is off, once per operator start, and
+// reports whether it did. A failure ONES did not answer, such as a timeout, is
+// tried again at the next read; a refusal is not.
+func switchToDHCP(ctx context.Context, api onesclient.API, fabric string) bool {
+	listed := strings.FieldsFunc(os.Getenv(dhcpFabricsEnv), func(c rune) bool { return c == ',' || unicode.IsSpace(c) })
+	if !slices.Contains(listed, fabric) {
+		return false
+	}
+	if _, started := dhcpSwitched.LoadOrStore(fabric, true); started {
+		return false
+	}
+	log := logf.FromContext(ctx).WithValues("fabric", fabric)
+
+	cctx, cancel := context.WithTimeout(ctx, ipamReadTimeout)
+	defer cancel()
+	err := api.EnableDHCP(cctx, fabric)
+	switch {
+	case err == nil:
+		log.Info("Switched the fabric's IPAM to DHCP, as " + dhcpFabricsEnv + " lists it")
+		return true
+	case onesclient.IsRefused(err), onesclient.IsIPAMUnsupported(err):
+		log.Error(err, "ONES refused to switch the fabric's IPAM to DHCP; not trying again until the operator restarts")
+	default:
+		dhcpSwitched.Delete(fabric)
+		log.Info("Could not switch the fabric's IPAM to DHCP; trying again at the next check", "error", err.Error())
+	}
+	return false
 }
 
 // ipamMode turns FM's IPAM configuration into a mode. With IPAM on, FM enables

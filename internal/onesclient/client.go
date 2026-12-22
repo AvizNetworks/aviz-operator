@@ -46,6 +46,8 @@ type API interface {
 	// GetTenantIPPool returns the counters of the tenant's address pool, or
 	// nil, nil when the tenant has no pool, as while the fabric's IPAM is off.
 	GetTenantIPPool(ctx context.Context, fabric, tenant string) (*ones.IpamPoolSummary, error)
+	// EnableDHCP turns the fabric's IPAM on in DHCP mode.
+	EnableDHCP(ctx context.Context, fabric string) error
 
 	GetVpcPeering(ctx context.Context, fabric, name string) (*ones.VPCPeering, error)
 	CreateVpcPeering(ctx context.Context, fabric, name, vpc, peerVpc, idempotencyKey string) error

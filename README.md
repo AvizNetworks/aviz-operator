@@ -230,8 +230,10 @@ spec:
 `vniId`, `vlanId`, subnets, `gpusAllocated` and `allottedServers`. `Ready`
 becomes True once ONES reports the configuration has reached the devices.
 
-`status.ipam` shows how ONES assigns the tenant's server addresses. The
-operator only reads it; IPAM is a fabric-wide setting, made in ONES.
+`status.ipam` shows how ONES assigns the tenant's server addresses. IPAM is
+a fabric-wide setting: one mode for every tenant on the fabric. The operator
+reads it, and changes it only to switch the fabrics an admin lists to DHCP
+(below).
 
 | Field | Meaning |
 |---|---|
@@ -245,6 +247,31 @@ two more reads: once while the tenant is not yet Ready, then at each check of
 a Ready tenant (every 5 minutes by default). A failed read keeps the last
 values and does not affect `Ready`. With an older ONES that has no IPAM API,
 `mode` stays empty. `kubectl get tenants -o wide` shows the pool.
+
+To have the operator turn DHCP on for a fabric, add the fabric's ONES name to
+`ones-credentials` and restart the operator (separate several with commas):
+
+```sh
+kubectl -n aviz-operator-system patch secret ones-credentials --type=merge \
+  -p '{"stringData":{"ONES_IPAM_DHCP_FABRICS":"GTC_Berlin"}}'
+kubectl -n aviz-operator-system delete pod -l control-plane=controller-manager   # OLM would undo a rollout restart
+```
+
+Once after each start, when the operator reads a listed fabric whose IPAM is
+off, it asks ONES to turn IPAM on in DHCP mode, keeping ONES's saved lease
+time, and never forces the change. ONES then gives each tenant with a VLAN and
+an IP pool its own DHCP range, shown as `dhcpPool`.
+
+- The switch changes every tenant on the fabric, including tenants made in the
+  ONES UI. Only people who can edit the Secret can ask for it.
+- ONES accepts the change only on fabrics it treats as externally managed;
+  others answer `FABRIC_NOT_EXTERNALLY_MANAGED`. When ONES refuses, the
+  operator logs ONES's answer, `mode` stays `Off`, and it does not ask again
+  until it restarts. A failure ONES does not answer, such as a timeout, is
+  tried again at the next check.
+- A fabric already in `DHCP` or `Static` mode is left as it is. The operator
+  never turns IPAM off: do that in ONES, and remove the fabric from the list,
+  or the operator turns DHCP on again when it next starts.
 
 ### GPUAllocation
 

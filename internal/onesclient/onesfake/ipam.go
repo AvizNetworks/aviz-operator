@@ -30,6 +30,8 @@ type ipamState struct {
 	configs map[string]ones.IpamConfig      // fabric
 	pools   map[string]ones.IpamPoolSummary // fabric/tenant
 	err     error                           // returned by every IPAM read, if set
+	// enableErr is what EnableDHCP returns for a fabric, if set.
+	enableErr map[string]error
 }
 
 // SetIPAMConfig sets how the fabric assigns addresses.
@@ -82,6 +84,37 @@ func (f *Fake) SetTenantDHCPPool(fabric, tenant, cidr string) {
 	if t, ok := f.tenants[key(fabric, tenant)]; ok {
 		t.TenantDhcpCidrPool = cidr
 	}
+}
+
+// SetEnableDHCPError makes EnableDHCP for the fabric fail with err, or succeed
+// again with nil.
+func (f *Fake) SetEnableDHCPError(fabric string, err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.ipam.enableErr == nil {
+		f.ipam.enableErr = map[string]error{}
+	}
+	f.ipam.enableErr[fabric] = err
+}
+
+// EnableDHCP turns the fabric's IPAM on in DHCP mode, keeping its lease time.
+func (f *Fake) EnableDHCP(_ context.Context, fabric string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.record("EnableDHCP %s", fabric)
+	if err := f.ipam.enableErr[fabric]; err != nil {
+		return err
+	}
+	if f.ipam.configs == nil {
+		f.ipam.configs = map[string]ones.IpamConfig{}
+	}
+	c := f.ipam.configs[fabric]
+	dhcp := ones.IpamDhcpConfig{Enabled: true}
+	if c.Dhcp != nil {
+		dhcp.LeaseTimeSeconds = c.Dhcp.LeaseTimeSeconds
+	}
+	f.ipam.configs[fabric] = ones.IpamConfig{FabricName: fabric, EnableIpam: true, Static: &ones.IpamStaticConfig{}, Dhcp: &dhcp}
+	return nil
 }
 
 func (f *Fake) GetIPAMConfig(_ context.Context, fabric string) (*ones.IpamConfig, error) {

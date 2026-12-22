@@ -18,8 +18,10 @@ package controller
 
 import (
 	"errors"
+	"os"
 
 	"github.com/aviznetworks/ones-gfx-sdk/ones-gfx-sdk-go/ones"
+	"github.com/aviznetworks/ones-gfx-sdk/ones-gfx-sdk-go/ones_gfx"
 	. "github.com/onsi/ginkgo/v2"
 	. "github.com/onsi/gomega"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -100,6 +102,62 @@ var _ = Describe("Tenant IPAM status", func() {
 		Eventually(gone(t), timeout, interval).Should(BeTrue())
 	})
 
+	It("switches a listed fabric with IPAM off to DHCP once, and leaves it off if ONES turns it off again", func() {
+		listDHCPFabrics("ipam-fab4")
+		t := newTenant("ipam-d", "ipam-fab4")
+		Expect(k8sClient.Create(ctx, t)).To(Succeed())
+		Eventually(tenantIPAM(t), timeout, interval).Should(Equal(&onesv1alpha1.TenantIPAM{Mode: onesv1alpha1.IPAMModeDHCP}))
+		Expect(enableDHCPCalls("ipam-fab4")).To(Equal(1))
+
+		By("turning IPAM off in ONES")
+		fakeAPI.SetIPAMConfig("ipam-fab4", ones.IpamConfig{Static: &ones.IpamStaticConfig{}, Dhcp: &ones.IpamDhcpConfig{}})
+		Eventually(tenantIPAM(t), timeout, interval).Should(Equal(&onesv1alpha1.TenantIPAM{Mode: onesv1alpha1.IPAMModeOff}))
+		Consistently(func() int { return enableDHCPCalls("ipam-fab4") }, 3*resyncInterval, interval).Should(Equal(1))
+
+		Expect(k8sClient.Delete(ctx, t)).To(Succeed())
+		Eventually(gone(t), timeout, interval).Should(BeTrue())
+	})
+
+	It("leaves a fabric that is not listed, and a listed fabric in Static mode, as they are", func() {
+		listDHCPFabrics("ipam-fab6")
+		fakeAPI.SetIPAMConfig("ipam-fab6", ones.IpamConfig{EnableIpam: true, Static: &ones.IpamStaticConfig{Enabled: true}, Dhcp: &ones.IpamDhcpConfig{}})
+		off, static := newTenant("ipam-e", "ipam-fab5"), newTenant("ipam-f", "ipam-fab6")
+		Expect(k8sClient.Create(ctx, off)).To(Succeed())
+		Expect(k8sClient.Create(ctx, static)).To(Succeed())
+		Eventually(tenantIPAM(off), timeout, interval).Should(Equal(&onesv1alpha1.TenantIPAM{Mode: onesv1alpha1.IPAMModeOff}))
+		Eventually(tenantIPAM(static), timeout, interval).Should(Equal(&onesv1alpha1.TenantIPAM{Mode: onesv1alpha1.IPAMModeStatic}))
+		Consistently(func() int { return enableDHCPCalls("ipam-fab5") + enableDHCPCalls("ipam-fab6") }, 3*resyncInterval, interval).Should(BeZero())
+
+		Expect(k8sClient.Delete(ctx, off)).To(Succeed())
+		Expect(k8sClient.Delete(ctx, static)).To(Succeed())
+		Eventually(gone(off), timeout, interval).Should(BeTrue())
+		Eventually(gone(static), timeout, interval).Should(BeTrue())
+	})
+
+	It("tries the switch again after a failure ONES did not answer, but not after a refusal", func() {
+		listDHCPFabrics("ipam-fab7 ipam-fab8")
+		refusal := &ones.ConflictError{APIError: ones_gfx.APIError{StatusCode: 409, Message: "FABRIC_NOT_EXTERNALLY_MANAGED"}}
+		fakeAPI.SetEnableDHCPError("ipam-fab7", refusal)
+		fakeAPI.SetEnableDHCPError("ipam-fab8", errors.New("FM is down"))
+		refused, failed := newTenant("ipam-g", "ipam-fab7"), newTenant("ipam-h", "ipam-fab8")
+		Expect(k8sClient.Create(ctx, refused)).To(Succeed())
+		Expect(k8sClient.Create(ctx, failed)).To(Succeed())
+
+		Eventually(func() int { return enableDHCPCalls("ipam-fab8") }, timeout, interval).Should(BeNumerically(">=", 2))
+		fakeAPI.SetEnableDHCPError("ipam-fab8", nil)
+		Eventually(tenantIPAM(failed), timeout, interval).Should(Equal(&onesv1alpha1.TenantIPAM{Mode: onesv1alpha1.IPAMModeDHCP}))
+
+		Expect(enableDHCPCalls("ipam-fab7")).To(Equal(1))
+		Consistently(func() int { return enableDHCPCalls("ipam-fab7") }, 3*resyncInterval, interval).Should(Equal(1))
+		Expect(tenantIPAM(refused)()).To(Equal(&onesv1alpha1.TenantIPAM{Mode: onesv1alpha1.IPAMModeOff}))
+		Expect(readyReason(refused, func() []metav1.Condition { return refused.Status.Conditions })()).To(Equal(reasonReady))
+
+		Expect(k8sClient.Delete(ctx, refused)).To(Succeed())
+		Expect(k8sClient.Delete(ctx, failed)).To(Succeed())
+		Eventually(gone(refused), timeout, interval).Should(BeTrue())
+		Eventually(gone(failed), timeout, interval).Should(BeTrue())
+	})
+
 	It("reads no counts for a tenant without a pool", func() {
 		t := newTenant("ipam-c", "ipam-fab3")
 		fakeAPI.SetIPAMConfig("ipam-fab3", dhcpOn)
@@ -110,6 +168,23 @@ var _ = Describe("Tenant IPAM status", func() {
 		Eventually(gone(t), timeout, interval).Should(BeTrue())
 	})
 })
+
+// listDHCPFabrics sets ONES_IPAM_DHCP_FABRICS for one test.
+func listDHCPFabrics(fabrics string) {
+	Expect(os.Setenv(dhcpFabricsEnv, fabrics)).To(Succeed())
+	DeferCleanup(os.Unsetenv, dhcpFabricsEnv)
+}
+
+// enableDHCPCalls counts the fake ONES's EnableDHCP calls for the fabric.
+func enableDHCPCalls(fabric string) int {
+	n := 0
+	for _, c := range fakeAPI.Calls() {
+		if c == "EnableDHCP "+fabric {
+			n++
+		}
+	}
+	return n
+}
 
 var _ = Describe("ipamMode", func() {
 	It("reads FM's IPAM configuration", func() {
