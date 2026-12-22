@@ -109,8 +109,10 @@ var _ = Describe("Tenant Webhook", func() {
 		ensureNamespace(notAllowed)
 		g := allocation("outside", "any", server("h1"))
 		g.Namespace = notAllowed
+		sa := serverAllocation("outside", "any", server("h1"))
+		sa.Namespace = notAllowed
 		for _, o := range []client.Object{
-			tenant(notAllowed, "outside", "fab1"), g,
+			tenant(notAllowed, "outside", "fab1"), g, sa,
 			peering(notAllowed, "outside", "fab1", "t1-fab1-north-south", "fab1-Storage-VPC"),
 			networkPolicy(notAllowed, "outside", "fab1"),
 		} {
@@ -126,6 +128,12 @@ var _ = Describe("Tenant Webhook", func() {
 		Expect(v.ValidateUpdate(ctx, g, changed)).Error().To(MatchError(ContainSubstring("does not manage objects")))
 		Expect(v.ValidateUpdate(ctx, g, g.DeepCopy())).To(BeNil())
 		Expect(v.ValidateDelete(ctx, g)).To(BeNil())
+		sv := ServerAllocationValidator{Client: k8sClient, Namespaces: testNamespaces}
+		changedSA := sa.DeepCopy()
+		changedSA.Spec.Servers = append(changedSA.Spec.Servers, server("h2"))
+		Expect(sv.ValidateUpdate(ctx, sa, changedSA)).Error().To(MatchError(ContainSubstring("does not manage objects")))
+		Expect(sv.ValidateUpdate(ctx, sa, sa.DeepCopy())).To(BeNil())
+		Expect(sv.ValidateDelete(ctx, sa)).To(BeNil())
 	})
 
 	It("never blocks updates or deletions", func() {

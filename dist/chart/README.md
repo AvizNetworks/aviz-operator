@@ -260,7 +260,7 @@ spec:
   peerVpc: Fab101-Storage-VPC
 ```
 
-- A GPUAllocation refers to a Tenant in its own namespace. To use other
+- A GPUAllocation or ServerAllocation refers to a Tenant in its own namespace. To use other
   namespaces than the operator's, set `ONES_ALLOWED_NAMESPACES`
   ([ONES settings](#ones-settings)). Create each namespace before you list
   it, and keep it while it is listed: on OpenShift any user can create a

@@ -159,7 +159,7 @@ flowchart TB
         api["Kubernetes API<br/>resources and status"]
         subgraph op["aviz-operator pod"]
             wh["Admission webhooks<br/>refuse bad specs"]
-            ctl["Controllers<br/>Tenant, GPUAllocation,<br/>VPCPeering, FabricNetworkPolicy"]
+            ctl["Controllers<br/>Tenant, GPUAllocation,<br/>ServerAllocation, VPCPeering,<br/>FabricNetworkPolicy"]
             oc["ONES client (SDK)<br/>session renewal,<br/>optional mTLS"]
             mon["ONES monitor<br/>aviz_operator_ones_up"]
         end
@@ -513,8 +513,8 @@ readiness: the controllers keep retrying while ONES is down.
 ### Allowed namespaces
 
 The operator acts on every object with its own ONES login, so whoever can
-create a Tenant, GPUAllocation, VPCPeering or FabricNetworkPolicy in a namespace
-it manages controls the whole fabric. By default it manages only its own namespace. It ignores
+create a Tenant, GPUAllocation, ServerAllocation, VPCPeering or
+FabricNetworkPolicy in a namespace it manages controls the whole fabric. By default it manages only its own namespace. It ignores
 objects anywhere else, and the admission webhooks reject new ones.
 
 To use other namespaces, list them all in `ones-credentials`, including the
@@ -716,7 +716,7 @@ Layout:
 - `api/v1alpha1/`: CRD types
 - `internal/onesclient/`: the ONES SDK behind a small `API` interface, with config, login and the ONES monitor
 - `internal/onesclient/onesfake/`: the in-memory ONES used by the tests and the simulator
-- `internal/controller/`: the Tenant, GPUAllocation and VPCPeering reconcilers
+- `internal/controller/`: the Tenant, GPUAllocation, ServerAllocation, VPCPeering and FabricNetworkPolicy reconcilers
 - `internal/webhook/v1alpha1/`: the admission checks
 - `test/ones/`: the real ONES test
 - `config/`: kustomize manifests, with samples in `config/samples/` and the OpenShift variant in `config/openshift/`
