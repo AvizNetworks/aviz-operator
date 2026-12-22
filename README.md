@@ -235,9 +235,9 @@ The other two controllers follow the same pattern:
   made the policy, it deletes and recreates it; other changes, such as
   `deletionPolicy`, do not touch ONES. On deletion it removes the policy if ONES
   has it.
-- **Deleting a Tenant** waits until its GPUAllocations, and the
-  FabricNetworkPolicies naming it, are gone, deletes the tenant in ONES, and
-  then removes the finalizer.
+- **Deleting a Tenant** waits until its GPUAllocations and ServerAllocations,
+  and the FabricNetworkPolicies naming it, are gone, deletes the tenant in ONES,
+  and then removes the finalizer.
 
 ## Custom resources
 
@@ -251,7 +251,7 @@ API group `ones.aviznetworks.com/v1alpha1`. All resources are namespaced.
 | `VPCPeering` | `ovp` | Route leak between two VPCs | No: spec is immutable |
 | `FabricNetworkPolicy` | `onp` | Network policy between tenants or services | Yes: the operator recreates the ONES policy. `fabric` and `policyName` are immutable |
 
-Every resource reports a `Ready` condition. `kubectl get ot,oga,ovp,onp` shows
+Every resource reports a `Ready` condition. `kubectl get ot,oga,osa,ovp,onp` shows
 status columns.
 
 ### Tenant

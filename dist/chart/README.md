@@ -150,7 +150,7 @@ namespace when it starts.
 
 Each example is one file. Use your own fabric and server names, exactly as ONES
 shows them. Apply a file with `kubectl apply -n aviz-operator-system -f <file>` and watch
-the objects with `kubectl get ot,oga,ovp,onp -A`: each shows `READY True` once ONES
+the objects with `kubectl get ot,oga,osa,ovp,onp -A`: each shows `READY True` once ONES
 has applied it. When one does not, `kubectl describe <kind> <name>` with its
 namespace shows ONES's answer.
 
@@ -295,7 +295,7 @@ upgrading from it, run
    namespace the operator manages:
 
    ```sh
-   kubectl delete fabricnetworkpolicies,vpcpeerings,gpuallocations --all -n <namespace> --wait
+   kubectl delete fabricnetworkpolicies,vpcpeerings,serverallocations,gpuallocations --all -n <namespace> --wait
    kubectl delete tenants --all -n <namespace> --wait
    ```
 
@@ -343,7 +343,7 @@ set its name and namespace, then run:
 
 ```sh
 RELEASE=aviz-operator NS=aviz-operator-system
-for c in tenants gpuallocations vpcpeerings fabricnetworkpolicies; do
+for c in tenants gpuallocations serverallocations vpcpeerings fabricnetworkpolicies; do
   kubectl annotate crd $c.ones.aviznetworks.com --overwrite \
     meta.helm.sh/release-name=$RELEASE meta.helm.sh/release-namespace=$NS
   kubectl label crd $c.ones.aviznetworks.com --overwrite app.kubernetes.io/managed-by=Helm
