@@ -24,6 +24,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/aviznetworks/ones-gfx-sdk/ones-gfx-sdk-go/ones"
 	"github.com/aviznetworks/ones-gfx-sdk/ones-gfx-sdk-go/ones_gfx"
@@ -41,7 +42,9 @@ type Fake struct {
 	vfs      map[string]string              // fabric/server/DPU interface -> tenant holding the VF
 	// policies holds network policies by fabric/name.
 	policies map[string]onesclient.NetworkPolicyRequest
-	calls    []string
+	// peeringKeys are the idempotency keys of peerings created.
+	peeringKeys map[string]bool
+	calls       []string
 	// configStatus is what new tenants report; see SetConfigStatus.
 	configStatus ones.ConfigStatus
 }
@@ -57,6 +60,7 @@ func New() *Fake {
 		peerings:     map[string]*ones.VPCPeering{},
 		vfs:          map[string]string{},
 		policies:     map[string]onesclient.NetworkPolicyRequest{},
+		peeringKeys:  map[string]bool{},
 		configStatus: ones.ConfigStatusPass,
 	}
 }
@@ -343,18 +347,27 @@ func knownVPCs(vpcs ...string) error {
 	return nil
 }
 
-func (f *Fake) CreateVpcPeering(_ context.Context, fabric, name, vpc, peer, _ string) error {
+func (f *Fake) CreateVpcPeering(_ context.Context, fabric, name, vpc, peer, idempotencyKey string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if err := knownVPCs(vpc, peer); err != nil {
 		return err
+	}
+	// Like ONES, a key that made a peering gets that create's answer again
+	// and makes nothing, even once the peering is deleted.
+	if f.peeringKeys[idempotencyKey] {
+		return nil
 	}
 	k := key(fabric, name)
 	if _, ok := f.peerings[k]; ok {
 		return conflict("peering")
 	}
 	f.record("CreateVpcPeering %s", k)
-	f.peerings[k] = &ones.VPCPeering{Name: name, Vpc: vpc, PeerVpc: peer, Origin: "API", CreatedAt: "2026-11-21T00:00:00Z"}
+	f.peerings[k] = &ones.VPCPeering{Name: name, Vpc: vpc, PeerVpc: peer, Origin: "API",
+		CreatedAt: ones_gfx.Timestamp(time.Now().UTC().Format(time.RFC3339Nano))}
+	if idempotencyKey != "" {
+		f.peeringKeys[idempotencyKey] = true
+	}
 	return nil
 }
 

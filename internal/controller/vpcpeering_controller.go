@@ -112,7 +112,7 @@ func (r *VPCPeeringReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 			base = p.DeepCopy()
 		}
 		log.Info("creating ONES VPC peering", "fabric", fabric, "peering", name)
-		if err := r.ONES.CreateVpcPeering(ctx, fabric, name, p.Spec.VPC, p.Spec.PeerVPC, "k8s-vpcpeering-"+string(p.UID)); err != nil && !onesclient.IsConflict(err) {
+		if err := r.ONES.CreateVpcPeering(ctx, fabric, name, p.Spec.VPC, p.Spec.PeerVPC, createKey(p)); err != nil && !onesclient.IsConflict(err) {
 			if onesclient.IsPermanent(err) {
 				setReady(&p.Status.Conditions, p.Generation, false, reasonInvalidSpec, err.Error())
 				return ctrl.Result{RequeueAfter: resyncInterval}, r.patchStatus(ctx, p, base)
@@ -162,6 +162,17 @@ func (r *VPCPeeringReconciler) notOurs(p *onesv1alpha1.VPCPeering, remote *ones.
 			p.ONESName(), p.Spec.Fabric, adoptAnnotation)
 	}
 	return ""
+}
+
+// createKey returns the idempotency key for creating the peering. ONES answers
+// a key that made a peering with that create's result and makes nothing, even
+// once the peering is deleted, so recreating one that existed takes a new key.
+func createKey(p *onesv1alpha1.VPCPeering) string {
+	key := "k8s-vpcpeering-" + string(p.UID)
+	if p.Status.CreatedAt != "" {
+		key += "-" + p.Status.CreatedAt
+	}
+	return key
 }
 
 // remotePair returns the two VPCs a peering read from ONES joins. A read by
