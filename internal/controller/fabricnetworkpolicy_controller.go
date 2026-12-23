@@ -95,14 +95,7 @@ func (r *FabricNetworkPolicyReconciler) Reconcile(ctx context.Context, req ctrl.
 		return ctrl.Result{RequeueAfter: resyncInterval}, r.patchStatus(ctx, p, base)
 	}
 
-	// ONES can add to a policy but not replace it, so a change to the sides or
-	// rules is applied by deleting the policy and creating it again. Other
-	// spec changes, such as deletionPolicy, leave the policy alone, as does a
-	// change that makes the spec match ONES, such as accepting rules changed
-	// in ONES. Only this object's own policy is replaced: a policy of this
-	// name that joins other sides is someone else's and is reported below.
-	replace := remote != nil && p.Status.SpecHash != "" && p.Status.SpecHash != hash && !inONES(want, remote) &&
-		ownPolicy(p, remote)
+	replace := needsReplace(p, hash, want, remote)
 
 	// Check the tenants before deleting anything, so that a create ONES would
 	// refuse does not cost the policy it has.
@@ -177,15 +170,8 @@ func (r *FabricNetworkPolicyReconciler) Reconcile(ctx context.Context, req ctrl.
 	// Rules and endpoints changed in ONES are reported, not put back: only a
 	// new policy could drop them, and the traffic it allows would be cut
 	// meanwhile.
-	var drift []string
-	if onlyONES, onlySpec := ruleDiff(want.Rules, remote); len(onlyONES)+len(onlySpec) > 0 {
-		drift = append(drift, driftMessage(name, onlyONES, onlySpec))
-	}
-	if msg := endpointDrift(name, want, remote); msg != "" {
-		drift = append(drift, msg)
-	}
-	if len(drift) > 0 {
-		setReady(&p.Status.Conditions, p.Generation, false, reasonDrifted, strings.Join(drift, "; "))
+	if msg := policyDrift(name, want, remote); msg != "" {
+		setReady(&p.Status.Conditions, p.Generation, false, reasonDrifted, msg)
 		return ctrl.Result{RequeueAfter: resyncInterval}, r.patchStatus(ctx, p, base)
 	}
 	setReady(&p.Status.Conditions, p.Generation, true, reasonReady, "network policy exists in ONES")
@@ -215,6 +201,31 @@ func (r *FabricNetworkPolicyReconciler) reconcileDelete(ctx context.Context, p, 
 	}
 	controllerutil.RemoveFinalizer(p, finalizerName)
 	return ctrl.Result{}, r.Update(ctx, p)
+}
+
+// needsReplace reports whether a spec change is applied by deleting the ONES
+// policy and creating it again, as ONES can add to a policy but not replace
+// it. Other spec changes, such as deletionPolicy, leave the policy alone, as
+// does a change that makes the spec match ONES, such as accepting rules
+// changed in ONES. Only this object's own policy is replaced: a policy of this
+// name that joins other sides is someone else's and is reported instead.
+func needsReplace(p *onesv1alpha1.FabricNetworkPolicy, hash string, want onesclient.NetworkPolicyRequest,
+	remote *ones.NetworkPolicy) bool {
+	return remote != nil && p.Status.SpecHash != "" && p.Status.SpecHash != hash && !inONES(want, remote) &&
+		ownPolicy(p, remote)
+}
+
+// policyDrift says how the rules and service endpoints of the ONES policy
+// differ from the spec, or returns "" when they do not.
+func policyDrift(name string, want onesclient.NetworkPolicyRequest, remote *ones.NetworkPolicy) string {
+	var drift []string
+	if onlyONES, onlySpec := ruleDiff(want.Rules, remote); len(onlyONES)+len(onlySpec) > 0 {
+		drift = append(drift, driftMessage(name, onlyONES, onlySpec))
+	}
+	if msg := endpointDrift(name, want, remote); msg != "" {
+		drift = append(drift, msg)
+	}
+	return strings.Join(drift, "; ")
 }
 
 // ownPolicy reports whether the ONES policy is this object's: it joins the
