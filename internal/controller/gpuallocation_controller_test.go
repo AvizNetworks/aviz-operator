@@ -352,6 +352,10 @@ var _ = Describe("GPUAllocation controller", func() {
 		}
 		Expect(k8sClient.Create(ctx, a)).To(Succeed())
 		Eventually(readyReason(a, func() []metav1.Condition { return a.Status.Conditions }), timeout, interval).Should(Equal(reasonReady))
+		// Each status update above queues another reconcile. Let them finish:
+		// one that saw the server gone would rightly attach it again, as the
+		// allocation is not being deleted yet.
+		Consistently(func() []string { return fakeAPI.Servers("fab2", "gpu-t9") }, "2s", interval).Should(Equal([]string{"h45"}))
 
 		By("detaching the server outside the operator, as a detach that timed out but went through")
 		Expect(fakeAPI.UpdateTenantServers(ctx, detach("fab2", "gpu-t9", "h45"))).To(Succeed())

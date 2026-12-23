@@ -1,0 +1,24 @@
+apiVersion: ones.aviznetworks.com/v1alpha1
+kind: FabricNetworkPolicy
+metadata:
+  labels:
+    app.kubernetes.io/name: aviz-operator
+    app.kubernetes.io/managed-by: kustomize
+  name: tenant1-to-tenant2-db
+spec:
+  fabric: Fab101
+  # policyName: tenant1-to-tenant2-db   # defaults to metadata.name, at most 24 characters
+  source:
+    type: Tenant            # every workload in the tenant
+    tenantName: tenant1     # the tenant's name in ONES
+  destination:
+    type: Service           # only these endpoints of the tenant
+    tenantName: tenant2
+    serviceName: db
+    endpoints:
+    - 10.20.1.21
+  rules:                    # omit to allow all traffic
+  - protocol: TCP           # TCP, UDP or ICMP
+    port: "5432"            # a port or a range such as "8000-8080"
+    action: Allow           # or Deny
+  deletionPolicy: Delete    # or Retain to keep the policy in ONES

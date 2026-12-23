@@ -3,4 +3,6 @@ resources:
 - ones_v1alpha1_tenant.yaml
 - ones_v1alpha1_gpuallocation.yaml
 - ones_v1alpha1_vpcpeering.yaml
+- ones_v1alpha1_fabricnetworkpolicy.yaml
+- ones_v1alpha1_serverallocation.yaml
 # +kubebuilder:scaffold:manifestskustomizesamples

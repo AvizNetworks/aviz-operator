@@ -28,7 +28,13 @@ import (
 	onesv1alpha1 "github.com/aviznetworks/aviz-operator/api/v1alpha1"
 )
 
-const otherNamespace = "other"
+const (
+	defaultNamespace = "default"
+	otherNamespace   = "other"
+)
+
+// testNamespaces are the ones the webhooks under test accept objects in.
+var testNamespaces = []string{defaultNamespace, otherNamespace}
 
 func tenant(namespace, name, fabric string) *onesv1alpha1.Tenant {
 	return &onesv1alpha1.Tenant{
@@ -49,7 +55,7 @@ var _ = Describe("Tenant Webhook", func() {
 	var validator TenantValidator
 
 	BeforeEach(func() {
-		validator = TenantValidator{Client: k8sClient}
+		validator = TenantValidator{Client: k8sClient, Namespaces: testNamespaces}
 		ensureNamespace(otherNamespace)
 	})
 
@@ -96,6 +102,38 @@ var _ = Describe("Tenant Webhook", func() {
 	It("allows the same tenant name on another fabric", func() {
 		Expect(k8sClient.Create(ctx, tenant("default", "green", "fab1"))).To(Succeed())
 		Expect(validator.ValidateCreate(ctx, tenant(otherNamespace, "green", "fab2"))).To(BeNil())
+	})
+
+	It("rejects objects of every kind outside the allowed namespaces", func() {
+		const notAllowed = "not-allowed"
+		ensureNamespace(notAllowed)
+		g := allocation("outside", "any", server("h1"))
+		g.Namespace = notAllowed
+		sa := serverAllocation("outside", "any", server("h1"))
+		sa.Namespace = notAllowed
+		for _, o := range []client.Object{
+			tenant(notAllowed, "outside", "fab1"), g, sa,
+			peering(notAllowed, "outside", "fab1", "t1-fab1-north-south", "fab1-Storage-VPC"),
+			networkPolicy(notAllowed, "outside", "fab1"),
+		} {
+			Eventually(func() error {
+				return k8sClient.Create(ctx, o, client.DryRunAll)
+			}).Should(MatchError(ContainSubstring(`does not manage objects in namespace "not-allowed"`)))
+		}
+
+		By("refusing new servers on an allocation from before, but not its cleanup")
+		v := GPUAllocationValidator{Client: k8sClient, Namespaces: testNamespaces}
+		changed := g.DeepCopy()
+		changed.Spec.Servers = append(changed.Spec.Servers, server("h2"))
+		Expect(v.ValidateUpdate(ctx, g, changed)).Error().To(MatchError(ContainSubstring("does not manage objects")))
+		Expect(v.ValidateUpdate(ctx, g, g.DeepCopy())).To(BeNil())
+		Expect(v.ValidateDelete(ctx, g)).To(BeNil())
+		sv := ServerAllocationValidator{Client: k8sClient, Namespaces: testNamespaces}
+		changedSA := sa.DeepCopy()
+		changedSA.Spec.Servers = append(changedSA.Spec.Servers, server("h2"))
+		Expect(sv.ValidateUpdate(ctx, sa, changedSA)).Error().To(MatchError(ContainSubstring("does not manage objects")))
+		Expect(sv.ValidateUpdate(ctx, sa, sa.DeepCopy())).To(BeNil())
+		Expect(sv.ValidateDelete(ctx, sa)).To(BeNil())
 	})
 
 	It("never blocks updates or deletions", func() {

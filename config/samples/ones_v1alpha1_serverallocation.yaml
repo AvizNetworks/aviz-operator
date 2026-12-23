@@ -1,0 +1,29 @@
+# Servers without accelerators: they join the tenant's network.
+apiVersion: ones.aviznetworks.com/v1alpha1
+kind: ServerAllocation
+metadata:
+  labels:
+    app.kubernetes.io/name: aviz-operator
+    app.kubernetes.io/managed-by: kustomize
+  name: tenant1-cpu-servers
+spec:
+  tenantRef: tenant1
+  type: CPU
+  servers:
+  - name: cpu-node01
+  - name: cpu-node02
+---
+# GPU servers. Add scope: ParticularGPU, shared: true and gpus to attach
+# individual GPUs instead (externally managed fabrics only).
+apiVersion: ones.aviznetworks.com/v1alpha1
+kind: ServerAllocation
+metadata:
+  labels:
+    app.kubernetes.io/name: aviz-operator
+    app.kubernetes.io/managed-by: kustomize
+  name: tenant1-gpu-servers
+spec:
+  tenantRef: tenant1
+  type: GPU
+  servers:
+  - name: hgx-su00-h03

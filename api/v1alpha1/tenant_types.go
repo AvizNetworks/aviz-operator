@@ -94,7 +94,8 @@ type TenantStatus struct {
 	GpusAllocated int `json:"gpusAllocated,omitempty"`
 
 	// AllottedServers lists every server ONES has attached to the tenant,
-	// whether or not a GPUAllocation in this cluster attached it.
+	// whether or not a GPUAllocation or ServerAllocation in this cluster
+	// attached it.
 	// +optional
 	AllottedServers []string `json:"allottedServers,omitempty"`
 

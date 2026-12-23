@@ -33,7 +33,8 @@ const (
 	AllocationScopeParticularGPU AllocationScope = "ParticularGPU"
 )
 
-// GPUServer is one GPU server attached to the tenant.
+// GPUServer is one server attached to the tenant, by a GPUAllocation or a
+// ServerAllocation.
 type GPUServer struct {
 	// Name is the server's hostname as ONES knows it.
 	// +kubebuilder:validation:MinLength=1
@@ -95,23 +96,22 @@ type GPUAllocationSpec struct {
 	Servers []GPUServer `json:"servers,omitempty"`
 }
 
-// AppliedServer records a server, and the GPUs on it, that this
-// GPUAllocation attached in ONES.
+// AppliedServer records a server, and the GPUs on it, that this allocation
+// attached in ONES.
 type AppliedServer struct {
 	Name string `json:"name"`
 	// +optional
 	ScaleUnitIndex string `json:"scaleUnitIndex,omitempty"`
 	// +optional
 	GPUs []string `json:"gpus,omitempty"`
-	// VFs are the VFs this GPUAllocation assigned to the tenant on this
-	// server.
+	// VFs are the VFs this allocation assigned to the tenant on this server.
 	// +listType=map
 	// +listMapKey=name
 	// +optional
 	VFs []AppliedVF `json:"vfs,omitempty"`
 }
 
-// AppliedVF records a VF that a GPUAllocation assigned to its tenant, with the
+// AppliedVF records a VF that an allocation assigned to its tenant, with the
 // tenant network ONES put it in.
 type AppliedVF struct {
 	// Name is the VF's host interface, as the spec lists it.
@@ -140,7 +140,8 @@ type AppliedVF struct {
 	IPAssignStatus string `json:"ipAssignStatus,omitempty"`
 }
 
-// GPUAllocationStatus defines the observed state of GPUAllocation.
+// GPUAllocationStatus defines the observed state of a GPUAllocation or a
+// ServerAllocation.
 type GPUAllocationStatus struct {
 	// Fabric and TenantName are the ONES tenant this allocation was applied
 	// to, kept so cleanup works even after the Tenant object is gone.
@@ -203,7 +204,7 @@ func init() {
 	})
 }
 
-// ConflictWith says why two GPUAllocations cannot both list this server, one
+// ConflictWith says why two allocations cannot both list this server, one
 // as s and the other as o, or "" when they can: only for different tenants,
 // both marking it shared, with no GPU in common.
 func (s GPUServer) ConflictWith(o GPUServer, sameTenant bool) string {
