@@ -17,6 +17,7 @@ limitations under the License.
 package controller
 
 import (
+	"cmp"
 	"context"
 	"os"
 	"slices"
@@ -32,9 +33,10 @@ import (
 	"github.com/aviznetworks/aviz-operator/internal/onesclient"
 )
 
-// ipamReadTimeout bounds each IPAM call. The calls only fill status, or switch
-// a fabric to DHCP, so a slow FM must not hold up the tenant.
-const ipamReadTimeout = 30 * time.Second
+// ipamReadTimeout bounds all the IPAM calls of one check together. The calls
+// only fill status, or switch a fabric to DHCP, so a slow FM must not hold up
+// the tenant.
+var ipamReadTimeout = 30 * time.Second
 
 // dhcpFabricsEnv is the ones-credentials key that lists the fabrics, by their
 // ONES names, whose IPAM the operator switches to DHCP.
@@ -47,23 +49,23 @@ var dhcpSwitched sync.Map
 
 // recordIPAM fills status.ipam. The pools come with the tenant ONES reported.
 // The fabric's mode and the pool's counters take a read each, made when the
-// tenant is configured, at the resync interval, or while the mode is not
-// known yet. A failed read keeps the last values and never affects Ready.
+// tenant is configured, at the resync interval, while the mode is not known
+// yet, or while a switch to DHCP is still to be made. A failed read keeps the
+// last values and never affects Ready.
 func (r *TenantReconciler) recordIPAM(ctx context.Context, tenant *onesv1alpha1.Tenant, remote *ones.Tenant) {
 	ipam := onesv1alpha1.TenantIPAM{}
 	if tenant.Status.IPAM != nil {
 		ipam = *tenant.Status.IPAM
 	}
-	if pool := extraString(remote, "tenantIpPool"); pool != "" {
-		ipam.Pool = pool
-	}
+	ipam.Pool = extraString(remote, "tenantIpPool")
 	ipam.DHCPPool = remote.TenantDhcpCidrPool
 
 	switch remote.ConfigStatus {
 	case ones.ConfigStatusPass, ones.ConfigStatusBrownField, ones.ConfigStatusSkipped:
 		r.readIPAM(ctx, tenant, &ipam)
 	default:
-		if ipam.Mode == "" {
+		_, switched := dhcpSwitched.Load(tenant.Spec.Fabric)
+		if ipam.Mode == "" || (ipam.Mode == onesv1alpha1.IPAMModeOff && dhcpListed(tenant.Spec.Fabric) && !switched) {
 			r.readIPAM(ctx, tenant, &ipam)
 		}
 	}
@@ -80,21 +82,20 @@ func (r *TenantReconciler) readIPAM(ctx context.Context, tenant *onesv1alpha1.Te
 	log := logf.FromContext(ctx)
 	fabric, name := tenant.Spec.Fabric, tenant.ONESName()
 
-	cctx, cancel := context.WithTimeout(ctx, ipamReadTimeout)
+	ctx, cancel := context.WithTimeout(ctx, ipamReadTimeout)
 	defer cancel()
-	cfg, err := r.ONES.GetIPAMConfig(cctx, fabric)
+	cfg, err := r.ONES.GetIPAMConfig(ctx, fabric)
 	switch {
 	case onesclient.IsIPAMUnsupported(err):
 		*ipam = onesv1alpha1.TenantIPAM{Pool: ipam.Pool, DHCPPool: ipam.DHCPPool}
 		return
 	case err != nil:
 		log.Info("Could not read the fabric's IPAM configuration; keeping the last one", "fabric", fabric, "error", err.Error())
+		ipam.Pool = cmp.Or(ipam.Pool, lastPool(tenant))
 		return
 	}
 	if ipamMode(cfg) == onesv1alpha1.IPAMModeOff && switchToDHCP(ctx, r.ONES, fabric) {
-		rctx, cancel := context.WithTimeout(ctx, ipamReadTimeout)
-		defer cancel()
-		if c, err := r.ONES.GetIPAMConfig(rctx, fabric); err == nil {
+		if c, err := r.ONES.GetIPAMConfig(ctx, fabric); err == nil {
 			cfg = c
 		}
 	}
@@ -104,14 +105,13 @@ func (r *TenantReconciler) readIPAM(ctx context.Context, tenant *onesv1alpha1.Te
 		return
 	}
 
-	pctx, cancel := context.WithTimeout(ctx, ipamReadTimeout)
-	defer cancel()
-	pool, err := r.ONES.GetTenantIPPool(pctx, fabric, name)
+	pool, err := r.ONES.GetTenantIPPool(ctx, fabric, name)
 	switch {
 	case err == nil && pool == nil, onesclient.IsIPAMUnsupported(err):
 		ipam.Allocated, ipam.Allocatable = nil, nil
 	case err != nil:
 		log.Info("Could not read the tenant's address pool; keeping the last counts", "fabric", fabric, "tenant", name, "error", err.Error())
+		ipam.Pool = cmp.Or(ipam.Pool, lastPool(tenant))
 	default:
 		ipam.Allocated, ipam.Allocatable = &pool.AllocatedCount, &pool.AllocatableAddressCount
 		if ipam.Pool == "" {
@@ -122,11 +122,10 @@ func (r *TenantReconciler) readIPAM(ctx context.Context, tenant *onesv1alpha1.Te
 
 // switchToDHCP turns IPAM on in DHCP mode for a fabric listed in
 // ONES_IPAM_DHCP_FABRICS whose IPAM is off, once per operator start, and
-// reports whether it did. A failure ONES did not answer, such as a timeout, is
-// tried again at the next read; a refusal is not.
+// reports whether it did. A refusal is not tried again; any other failure,
+// such as a timeout, is at the next read.
 func switchToDHCP(ctx context.Context, api onesclient.API, fabric string) bool {
-	listed := strings.FieldsFunc(os.Getenv(dhcpFabricsEnv), func(c rune) bool { return c == ',' || unicode.IsSpace(c) })
-	if !slices.Contains(listed, fabric) {
+	if !dhcpListed(fabric) {
 		return false
 	}
 	if _, started := dhcpSwitched.LoadOrStore(fabric, true); started {
@@ -134,9 +133,7 @@ func switchToDHCP(ctx context.Context, api onesclient.API, fabric string) bool {
 	}
 	log := logf.FromContext(ctx).WithValues("fabric", fabric)
 
-	cctx, cancel := context.WithTimeout(ctx, ipamReadTimeout)
-	defer cancel()
-	err := api.EnableDHCP(cctx, fabric)
+	err := api.EnableDHCP(ctx, fabric)
 	switch {
 	case err == nil:
 		log.Info("Switched the fabric's IPAM to DHCP, as " + dhcpFabricsEnv + " lists it")
@@ -148,6 +145,12 @@ func switchToDHCP(ctx context.Context, api onesclient.API, fabric string) bool {
 		log.Info("Could not switch the fabric's IPAM to DHCP; trying again at the next check", "error", err.Error())
 	}
 	return false
+}
+
+// dhcpListed reports whether ONES_IPAM_DHCP_FABRICS lists the fabric.
+func dhcpListed(fabric string) bool {
+	listed := strings.FieldsFunc(os.Getenv(dhcpFabricsEnv), func(c rune) bool { return c == ',' || unicode.IsSpace(c) })
+	return slices.Contains(listed, fabric)
 }
 
 // ipamMode turns FM's IPAM configuration into a mode. With IPAM on, FM enables
@@ -162,6 +165,15 @@ func ipamMode(c *ones.IpamConfig) onesv1alpha1.IPAMMode {
 		return onesv1alpha1.IPAMModeStatic
 	}
 	return onesv1alpha1.IPAMModeOff
+}
+
+// lastPool returns the pool the tenant's status shows, which a failed read
+// keeps when the tenant record has none.
+func lastPool(t *onesv1alpha1.Tenant) string {
+	if t.Status.IPAM == nil {
+		return ""
+	}
+	return t.Status.IPAM.Pool
 }
 
 // extraString returns a string field of the tenant record that the SDK does

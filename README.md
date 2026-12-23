@@ -267,8 +267,8 @@ an IP pool its own DHCP range, shown as `dhcpPool`.
 - ONES accepts the change only on fabrics it treats as externally managed;
   others answer `FABRIC_NOT_EXTERNALLY_MANAGED`. When ONES refuses, the
   operator logs ONES's answer, `mode` stays `Off`, and it does not ask again
-  until it restarts. A failure ONES does not answer, such as a timeout, is
-  tried again at the next check.
+  until it restarts. Other failures, such as a timeout, a login error or a
+  fabric FM has not synced yet, are tried again at the next check.
 - A fabric already in `DHCP` or `Static` mode is left as it is. The operator
   never turns IPAM off: do that in ONES, and remove the fabric from the list,
   or the operator turns DHCP on again when it next starts.

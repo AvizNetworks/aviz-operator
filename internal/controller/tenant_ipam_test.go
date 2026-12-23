@@ -17,8 +17,11 @@ limitations under the License.
 package controller
 
 import (
+	"context"
 	"errors"
 	"os"
+	"testing"
+	"time"
 
 	"github.com/aviznetworks/ones-gfx-sdk/ones-gfx-sdk-go/ones"
 	"github.com/aviznetworks/ones-gfx-sdk/ones-gfx-sdk-go/ones_gfx"
@@ -28,6 +31,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	onesv1alpha1 "github.com/aviznetworks/aviz-operator/api/v1alpha1"
+	"github.com/aviznetworks/aviz-operator/internal/onesclient"
 )
 
 // The tenants' address pools in these tests.
@@ -74,6 +78,10 @@ var _ = Describe("Tenant IPAM status", func() {
 		Eventually(tenantIPAM(t), timeout, interval).Should(Equal(&onesv1alpha1.TenantIPAM{
 			Mode: onesv1alpha1.IPAMModeOff, Pool: ipamPoolA,
 		}))
+
+		By("dropping the tenant's pool in ONES, which clears it")
+		fakeAPI.SetTenantExtra("ipam-fab1", "ipam-a", "tenantIpPool", nil)
+		Eventually(tenantIPAM(t), timeout, interval).Should(Equal(&onesv1alpha1.TenantIPAM{Mode: onesv1alpha1.IPAMModeOff}))
 
 		Expect(k8sClient.Delete(ctx, t)).To(Succeed())
 		Eventually(gone(t), timeout, interval).Should(BeTrue())
@@ -158,6 +166,24 @@ var _ = Describe("Tenant IPAM status", func() {
 		Eventually(gone(failed), timeout, interval).Should(BeTrue())
 	})
 
+	It("tries the switch again for a tenant ONES has not configured yet", func() {
+		// ONES leaves a new tenant NotStarted until servers attach.
+		fakeAPI.SetConfigStatus(ones.ConfigStatusNotStarted)
+		DeferCleanup(fakeAPI.SetConfigStatus, ones.ConfigStatusPass)
+		listDHCPFabrics("ipam-fab9")
+		fakeAPI.SetEnableDHCPError("ipam-fab9", errors.New("FM is down"))
+		t := newTenant("ipam-i", "ipam-fab9")
+		Expect(k8sClient.Create(ctx, t)).To(Succeed())
+
+		Eventually(func() int { return enableDHCPCalls("ipam-fab9") }, timeout, interval).Should(BeNumerically(">=", 2))
+		fakeAPI.SetEnableDHCPError("ipam-fab9", nil)
+		Eventually(tenantIPAM(t), timeout, interval).Should(Equal(&onesv1alpha1.TenantIPAM{Mode: onesv1alpha1.IPAMModeDHCP}))
+		Expect(readyReason(t, func() []metav1.Condition { return t.Status.Conditions })()).To(Equal(reasonConfiguring))
+
+		Expect(k8sClient.Delete(ctx, t)).To(Succeed())
+		Eventually(gone(t), timeout, interval).Should(BeTrue())
+	})
+
 	It("reads no counts for a tenant without a pool", func() {
 		t := newTenant("ipam-c", "ipam-fab3")
 		fakeAPI.SetIPAMConfig("ipam-fab3", dhcpOn)
@@ -194,3 +220,60 @@ var _ = Describe("ipamMode", func() {
 		Expect(ipamMode(&ones.IpamConfig{EnableIpam: true, Static: &ones.IpamStaticConfig{Enabled: true}})).To(Equal(onesv1alpha1.IPAMModeStatic))
 	})
 })
+
+// slowIPAM is a ONES whose IPAM calls each take delay to answer. The fabric's
+// IPAM is off until the switch turns it on.
+type slowIPAM struct {
+	onesclient.API
+	delay time.Duration
+	on    bool
+}
+
+func (s *slowIPAM) wait(ctx context.Context) error {
+	select {
+	case <-time.After(s.delay):
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (s *slowIPAM) GetIPAMConfig(ctx context.Context, _ string) (*ones.IpamConfig, error) {
+	if err := s.wait(ctx); err != nil {
+		return nil, err
+	}
+	return &ones.IpamConfig{EnableIpam: s.on, Dhcp: &ones.IpamDhcpConfig{Enabled: s.on}}, nil
+}
+
+func (s *slowIPAM) EnableDHCP(ctx context.Context, _ string) error {
+	if err := s.wait(ctx); err != nil {
+		return err
+	}
+	s.on = true
+	return nil
+}
+
+func (s *slowIPAM) GetTenantIPPool(ctx context.Context, _, _ string) (*ones.IpamPoolSummary, error) {
+	if err := s.wait(ctx); err != nil {
+		return nil, err
+	}
+	return &ones.IpamPoolSummary{}, nil
+}
+
+// All the IPAM calls of one check share one deadline, so a slow FM holds up
+// the tenant's status for at most that long.
+func TestIPAMCallsShareOneDeadline(t *testing.T) {
+	const fabric = "ipam-slow"
+	t.Setenv(dhcpFabricsEnv, fabric)
+	t.Cleanup(func() { dhcpSwitched.Delete(fabric) })
+	defer func(d time.Duration) { ipamReadTimeout = d }(ipamReadTimeout)
+	ipamReadTimeout = 300 * time.Millisecond
+
+	r := &TenantReconciler{ONES: &slowIPAM{delay: 200 * time.Millisecond}}
+	tenant := &onesv1alpha1.Tenant{ObjectMeta: metav1.ObjectMeta{Name: "slow"}, Spec: onesv1alpha1.TenantSpec{Fabric: fabric}}
+	start := time.Now()
+	r.recordIPAM(t.Context(), tenant, &ones.Tenant{ConfigStatus: ones.ConfigStatusPass})
+	if took := time.Since(start); took > 2*ipamReadTimeout {
+		t.Errorf("the IPAM calls took %v, want at most about %v", took, ipamReadTimeout)
+	}
+}

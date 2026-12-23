@@ -79,16 +79,15 @@ func (o *Client) EnableDHCP(ctx context.Context, fabric string) error {
 	return err
 }
 
-// IsRefused reports whether ONES answered the request with a refusal (HTTP
-// 4xx), so that sending it again would be refused again, rather than failing
-// to answer, as on a timeout or a 5xx.
+// IsRefused reports whether ONES refused the request itself (HTTP 400 or 409,
+// or a request the SDK found invalid), so that sending it again would be
+// refused again. Other failures can pass: a timeout or a 5xx, a login error,
+// or a 404 for a fabric FM has not synced yet.
 func IsRefused(err error) bool {
 	var b *ones.BadRequestError
-	var nf *ones.NotFoundError
 	var c *ones.ConflictError
-	var a *ones.AuthenticationError
 	var v *ones.ValidationError
-	return errors.As(err, &b) || errors.As(err, &nf) || errors.As(err, &c) || errors.As(err, &a) || errors.As(err, &v)
+	return errors.As(err, &b) || errors.As(err, &c) || errors.As(err, &v)
 }
 
 // IsIPAMUnsupported reports whether err says that the Fabric Manager has no

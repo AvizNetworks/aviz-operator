@@ -113,11 +113,11 @@ func TestGetTenantIPPool(t *testing.T) {
 }
 
 // TestEnableDHCP checks that the switch sends only DHCP on, without force, and
-// that ONES's refusal is told apart from a failure to answer.
+// that ONES's refusal is told apart from a failure that can pass.
 func TestEnableDHCP(t *testing.T) {
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
-		if r.URL.Path == loginPath {
+		if r.URL.Path == loginPath || r.URL.Path == refreshPath {
 			_, _ = w.Write([]byte(`{"data":{"message":"ok","token":"token-1","isPwdResetNeeded":false}}`))
 			return
 		}
@@ -136,6 +136,13 @@ func TestEnableDHCP(t *testing.T) {
 			w.WriteHeader(http.StatusConflict)
 			_, _ = w.Write([]byte(`{"status":"error","message":"The fabric is managed by ONES.",` +
 				`"error":{"code":"FABRIC_NOT_EXTERNALLY_MANAGED","detail":"The fabric is managed by ONES."}}`))
+		case "/fabrics/syncing/ipam/config":
+			w.WriteHeader(http.StatusNotFound)
+			_, _ = w.Write([]byte(`{"status":"error","message":"Fabric not found.",` +
+				`"error":{"code":"FABRIC_NOT_FOUND","detail":"Fabric not found."}}`))
+		case "/fabrics/session/ipam/config":
+			w.WriteHeader(http.StatusUnauthorized)
+			_, _ = w.Write([]byte(`{"status":"error","message":"Session expired."}`))
 		case "/fabrics/down/ipam/config":
 			w.WriteHeader(http.StatusInternalServerError)
 			_, _ = w.Write([]byte(`{"status":"error","message":"An unexpected error occurred."}`))
@@ -155,7 +162,9 @@ func TestEnableDHCP(t *testing.T) {
 	if err := c.EnableDHCP(ctx, "managed"); !IsRefused(err) || errorCode(err) != "FABRIC_NOT_EXTERNALLY_MANAGED" {
 		t.Errorf("EnableDHCP(managed) = %v, want ONES's refusal FABRIC_NOT_EXTERNALLY_MANAGED", err)
 	}
-	if err := c.EnableDHCP(ctx, "down"); err == nil || IsRefused(err) {
-		t.Errorf("EnableDHCP(down) = %v, want a failure that is not a refusal", err)
+	for _, fabric := range []string{"down", "syncing", "session"} {
+		if err := c.EnableDHCP(ctx, fabric); err == nil || IsRefused(err) {
+			t.Errorf("EnableDHCP(%s) = %v, want a failure that is not a refusal", fabric, err)
+		}
 	}
 }
