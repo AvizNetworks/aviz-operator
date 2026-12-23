@@ -41,6 +41,14 @@ type API interface {
 	UpdateTenantServers(ctx context.Context, req ones.UpdateTenantServersRequest) error
 	ModifyGpuAllocations(ctx context.Context, req ones.ModifyAllocationsRequest) error
 
+	// GetIPAMConfig returns how the fabric assigns server addresses.
+	GetIPAMConfig(ctx context.Context, fabric string) (*ones.IpamConfig, error)
+	// GetTenantIPPool returns the counters of the tenant's address pool, or
+	// nil, nil when the tenant has no pool, as while the fabric's IPAM is off.
+	GetTenantIPPool(ctx context.Context, fabric, tenant string) (*ones.IpamPoolSummary, error)
+	// EnableDHCP turns the fabric's IPAM on in DHCP mode.
+	EnableDHCP(ctx context.Context, fabric string) error
+
 	GetVpcPeering(ctx context.Context, fabric, name string) (*ones.VPCPeering, error)
 	CreateVpcPeering(ctx context.Context, fabric, name, vpc, peerVpc, idempotencyKey string) error
 	DeleteVpcPeering(ctx context.Context, fabric, name, vpc, peerVpc string) error

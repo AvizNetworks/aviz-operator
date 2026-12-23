@@ -47,6 +47,9 @@ type Fake struct {
 	calls       []string
 	// configStatus is what new tenants report; see SetConfigStatus.
 	configStatus ones.ConfigStatus
+
+	// ipam is the fabrics' IPAM settings and the tenants' pools; see ipam.go.
+	ipam ipamState
 }
 
 var _ onesclient.API = (*Fake)(nil)

@@ -98,6 +98,11 @@ type TenantStatus struct {
 	// +optional
 	AllottedServers []string `json:"allottedServers,omitempty"`
 
+	// IPAM is how ONES assigns addresses to the tenant's servers, as ONES
+	// reports it. The operator only reads it.
+	// +optional
+	IPAM *TenantIPAM `json:"ipam,omitempty"`
+
 	// ObservedGeneration is the spec generation the status reflects.
 	// +optional
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
@@ -110,12 +115,55 @@ type TenantStatus struct {
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
 }
 
+// IPAMMode is how a fabric assigns server addresses.
+// +kubebuilder:validation:Enum=Off;Static;DHCP
+type IPAMMode string
+
+const (
+	// IPAMModeOff means ONES assigns no addresses on the fabric.
+	IPAMModeOff IPAMMode = "Off"
+	// IPAMModeStatic means ONES picks each server's address from the pool.
+	IPAMModeStatic IPAMMode = "Static"
+	// IPAMModeDHCP means ONES's DHCP server leases addresses from the pool.
+	IPAMModeDHCP IPAMMode = "DHCP"
+)
+
+// TenantIPAM is the tenant's addressing in ONES.
+type TenantIPAM struct {
+	// Mode is how the fabric assigns addresses: Off, Static or DHCP. It is
+	// a fabric-wide setting, made in ONES.
+	// +optional
+	Mode IPAMMode `json:"mode,omitempty"`
+
+	// Pool is the range ONES assigns the tenant's server addresses from,
+	// part of vlanSubnetCPU.
+	// +optional
+	Pool string `json:"pool,omitempty"`
+
+	// DHCPPool is the range ONES's DHCP server leases from. Set only in
+	// DHCP mode.
+	// +optional
+	DHCPPool string `json:"dhcpPool,omitempty"`
+
+	// Allocated is how many addresses of the pool ONES has assigned. Set
+	// only while the fabric's IPAM is on.
+	// +optional
+	Allocated *int64 `json:"allocated,omitempty"`
+
+	// Allocatable is how many addresses the pool can assign. Set only while
+	// the fabric's IPAM is on.
+	// +optional
+	Allocatable *int64 `json:"allocatable,omitempty"`
+}
+
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 // +kubebuilder:resource:shortName=ot
 // +kubebuilder:printcolumn:name="Fabric",type=string,JSONPath=`.spec.fabric`
 // +kubebuilder:printcolumn:name="Config",type=string,JSONPath=`.status.configStatus`
 // +kubebuilder:printcolumn:name="GPUs",type=integer,JSONPath=`.status.gpusAllocated`
+// +kubebuilder:printcolumn:name="IPAM",type=string,JSONPath=`.status.ipam.mode`
+// +kubebuilder:printcolumn:name="Pool",type=string,JSONPath=`.status.ipam.pool`,priority=1
 // +kubebuilder:printcolumn:name="Ready",type=string,JSONPath=`.status.conditions[?(@.type=="Ready")].status`
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 

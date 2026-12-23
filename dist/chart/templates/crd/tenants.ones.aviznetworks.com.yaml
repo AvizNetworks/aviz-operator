@@ -29,6 +29,13 @@ spec:
     - jsonPath: .status.gpusAllocated
       name: GPUs
       type: integer
+    - jsonPath: .status.ipam.mode
+      name: IPAM
+      type: string
+    - jsonPath: .status.ipam.pool
+      name: Pool
+      priority: 1
+      type: string
     - jsonPath: .status.conditions[?(@.type=="Ready")].status
       name: Ready
       type: string
@@ -189,6 +196,43 @@ spec:
                 description: ID is the tenant's numeric id in ONES.
                 format: int64
                 type: integer
+              ipam:
+                description: |-
+                  IPAM is how ONES assigns addresses to the tenant's servers, as ONES
+                  reports it. The operator only reads it.
+                properties:
+                  allocatable:
+                    description: |-
+                      Allocatable is how many addresses the pool can assign. Set only while
+                      the fabric's IPAM is on.
+                    format: int64
+                    type: integer
+                  allocated:
+                    description: |-
+                      Allocated is how many addresses of the pool ONES has assigned. Set
+                      only while the fabric's IPAM is on.
+                    format: int64
+                    type: integer
+                  dhcpPool:
+                    description: |-
+                      DHCPPool is the range ONES's DHCP server leases from. Set only in
+                      DHCP mode.
+                    type: string
+                  mode:
+                    description: |-
+                      Mode is how the fabric assigns addresses: Off, Static or DHCP. It is
+                      a fabric-wide setting, made in ONES.
+                    enum:
+                    - "Off"
+                    - Static
+                    - DHCP
+                    type: string
+                  pool:
+                    description: |-
+                      Pool is the range ONES assigns the tenant's server addresses from,
+                      part of vlanSubnetCPU.
+                    type: string
+                type: object
               observedGeneration:
                 description: ObservedGeneration is the spec generation the status
                   reflects.

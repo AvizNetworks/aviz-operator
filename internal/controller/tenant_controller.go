@@ -113,6 +113,7 @@ func (r *TenantReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 
 	copyTenantStatus(&tenant.Status, remote)
 	tenant.Status.ObservedGeneration = tenant.Generation
+	r.recordIPAM(ctx, tenant, remote)
 
 	result := ctrl.Result{RequeueAfter: resyncInterval}
 	switch remote.ConfigStatus {
