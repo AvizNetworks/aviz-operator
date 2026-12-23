@@ -22,6 +22,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"net/netip"
 	"slices"
 	"strings"
 
@@ -98,8 +99,10 @@ func (r *FabricNetworkPolicyReconciler) Reconcile(ctx context.Context, req ctrl.
 	// rules is applied by deleting the policy and creating it again. Other
 	// spec changes, such as deletionPolicy, leave the policy alone, as does a
 	// change that makes the spec match ONES, such as accepting rules changed
-	// in ONES.
-	replace := remote != nil && p.Status.SpecHash != "" && p.Status.SpecHash != hash && !inONES(want, remote)
+	// in ONES. Only this object's own policy is replaced: a policy of this
+	// name that joins other sides is someone else's and is reported below.
+	replace := remote != nil && p.Status.SpecHash != "" && p.Status.SpecHash != hash && !inONES(want, remote) &&
+		ownPolicy(p, remote)
 
 	// Check the tenants before deleting anything, so that a create ONES would
 	// refuse does not cost the policy it has.
@@ -126,8 +129,9 @@ func (r *FabricNetworkPolicyReconciler) Reconcile(ctx context.Context, req ctrl.
 		// out after ONES made the policy is not taken for a stale one. Only
 		// when it changes: every status write starts the next pass at once,
 		// which would skip the wait between retries of a failing create.
-		if p.Status.SpecHash != hash {
+		if p.Status.SpecHash != hash || p.Status.AppliedSides != sidesKey(want.Source, want.Destination) {
 			p.Status.SpecHash = hash
+			p.Status.AppliedSides = sidesKey(want.Source, want.Destination)
 			setReady(&p.Status.Conditions, p.Generation, false, reasonCreating, "creating the ONES network policy")
 			if err := r.patchStatus(ctx, p, base); err != nil {
 				return ctrl.Result{}, err
@@ -169,10 +173,19 @@ func (r *FabricNetworkPolicyReconciler) Reconcile(ctx context.Context, req ctrl.
 
 	p.Status.ObservedGeneration = p.Generation
 	p.Status.SpecHash = hash
-	// Rules changed in ONES are reported, not put back: only a new policy
-	// could drop rules, and the traffic it allows would be cut meanwhile.
+	p.Status.AppliedSides = sidesKey(want.Source, want.Destination)
+	// Rules and endpoints changed in ONES are reported, not put back: only a
+	// new policy could drop them, and the traffic it allows would be cut
+	// meanwhile.
+	var drift []string
 	if onlyONES, onlySpec := ruleDiff(want.Rules, remote); len(onlyONES)+len(onlySpec) > 0 {
-		setReady(&p.Status.Conditions, p.Generation, false, reasonDrifted, driftMessage(name, onlyONES, onlySpec))
+		drift = append(drift, driftMessage(name, onlyONES, onlySpec))
+	}
+	if msg := endpointDrift(name, want, remote); msg != "" {
+		drift = append(drift, msg)
+	}
+	if len(drift) > 0 {
+		setReady(&p.Status.Conditions, p.Generation, false, reasonDrifted, strings.Join(drift, "; "))
 		return ctrl.Result{RequeueAfter: resyncInterval}, r.patchStatus(ctx, p, base)
 	}
 	setReady(&p.Status.Conditions, p.Generation, true, reasonReady, "network policy exists in ONES")
@@ -191,12 +204,9 @@ func (r *FabricNetworkPolicyReconciler) reconcileDelete(ctx context.Context, p, 
 		if err != nil && !onesclient.IsNetworkPoliciesUnsupported(err) {
 			return r.onesError(ctx, p, base, fmt.Sprintf("get network policy: %v", err))
 		}
-		// A specHash means the operator created the policy or accepted it, even
-		// if a change to its sides is still waiting. Without one, a policy of
-		// this name that joins other sides is not this object's, such as an
-		// adopted one reported as joining other tenants; it stays.
-		if remote != nil && (p.Status.SpecHash != "" ||
-			sameSide(remote.Spec.Source, p.Spec.Source) && sameSide(remote.Spec.Destination, p.Spec.Destination)) {
+		// A policy of this name that joins other sides is someone else's and
+		// stays; see ownPolicy.
+		if remote != nil && ownPolicy(p, remote) {
 			logf.FromContext(ctx).Info("deleting ONES network policy", "fabric", fabric, "policy", name)
 			if err := r.ONES.DeleteNetworkPolicy(ctx, fabric, name); err != nil && !onesclient.IsNotFound(err) {
 				return r.onesError(ctx, p, base, fmt.Sprintf("delete network policy: %v", err))
@@ -205,6 +215,19 @@ func (r *FabricNetworkPolicyReconciler) reconcileDelete(ctx context.Context, p, 
 	}
 	controllerutil.RemoveFinalizer(p, finalizerName)
 	return ctrl.Result{}, r.Update(ctx, p)
+}
+
+// ownPolicy reports whether the ONES policy is this object's: it joins the
+// spec's sides, or the sides of the policy the operator last created or
+// accepted, as while a change to its sides waits. A policy of the same name
+// that joins other sides is someone else's, such as one made in ONES after
+// this object's was deleted there, or an adopted one that joins other
+// tenants.
+func ownPolicy(p *onesv1alpha1.FabricNetworkPolicy, remote *ones.NetworkPolicy) bool {
+	if sameSide(remote.Spec.Source, p.Spec.Source) && sameSide(remote.Spec.Destination, p.Spec.Destination) {
+		return true
+	}
+	return p.Status.AppliedSides != "" && sidesKey(remote.Spec.Source, remote.Spec.Destination) == p.Status.AppliedSides
 }
 
 // ownsRemote reports whether the operator created or adopted the policy, and
@@ -335,9 +358,67 @@ func inONES(want onesclient.NetworkPolicyRequest, remote *ones.NetworkPolicy) bo
 
 // sideKey writes a side as text, its endpoints sorted.
 func sideKey(s ones.NetworkPolicySide) string {
-	endpoints := slices.Clone(s.Endpoints)
-	slices.Sort(endpoints)
-	return strings.ToLower(s.Type) + "/" + s.TenantName + "/" + s.ServiceName + "/" + strings.Join(endpoints, ",")
+	return strings.ToLower(s.Type) + "/" + s.TenantName + "/" + s.ServiceName + "/" + strings.Join(endpointSet(s.Endpoints), ",")
+}
+
+// sidesKey writes the tenants or services a policy joins, without endpoints,
+// as sameSide compares them.
+func sidesKey(source, destination ones.NetworkPolicySide) string {
+	side := func(s ones.NetworkPolicySide) string {
+		return strings.ToLower(s.Type) + "/" + s.TenantName + "/" + s.ServiceName
+	}
+	return side(source) + " -> " + side(destination)
+}
+
+// endpointSet returns endpoints sorted and without repeats, a single address
+// written without /32, so "10.0.0.5" and "10.0.0.5/32" are the same.
+func endpointSet(endpoints []string) []string {
+	out := make([]string, 0, len(endpoints))
+	for _, e := range endpoints {
+		e = strings.TrimSpace(e)
+		if p, err := netip.ParsePrefix(e); err == nil && p.IsSingleIP() {
+			e = p.Addr().String()
+		}
+		out = append(out, e)
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
+}
+
+// endpointDrift says how the endpoints of the ONES policy's service sides
+// differ from the spec, or returns "" when they do not.
+func endpointDrift(name string, want onesclient.NetworkPolicyRequest, remote *ones.NetworkPolicy) string {
+	var parts []string
+	for _, s := range []struct {
+		which      string
+		want, have ones.NetworkPolicySide
+	}{{"source", want.Source, remote.Spec.Source}, {"destination", want.Destination, remote.Spec.Destination}} {
+		if !strings.EqualFold(s.want.Type, ones.NetworkPolicyTypeService) {
+			continue
+		}
+		have, asked := endpointSet(s.have.Endpoints), endpointSet(s.want.Endpoints)
+		var onlyONES, onlySpec []string
+		for _, e := range have {
+			if !slices.Contains(asked, e) {
+				onlyONES = append(onlyONES, e)
+			}
+		}
+		for _, e := range asked {
+			if !slices.Contains(have, e) {
+				onlySpec = append(onlySpec, e)
+			}
+		}
+		if len(onlyONES) > 0 {
+			parts = append(parts, s.which+" only in ONES: "+strings.Join(onlyONES, ", "))
+		}
+		if len(onlySpec) > 0 {
+			parts = append(parts, s.which+" only in the spec: "+strings.Join(onlySpec, ", "))
+		}
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return fmt.Sprintf("the endpoints of ONES network policy %q differ from the spec; %s", name, strings.Join(parts, "; "))
 }
 
 // ruleDiff returns, as text, the rules the ONES policy has that the request

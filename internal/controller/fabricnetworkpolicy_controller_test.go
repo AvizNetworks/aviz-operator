@@ -280,6 +280,87 @@ var _ = Describe("FabricNetworkPolicy controller", func() {
 		deletePolicy(p)
 	})
 
+	It("reports endpoints changed in ONES, and accepts a spec changed to match them", func() {
+		fakeAPI.AddTenant(policyFabric, "np-ep")
+		p := tenantPolicy("a-to-ep-db", npA, "np-ep")
+		p.Spec.Destination = onesv1alpha1.NetworkPolicyPeer{Type: onesv1alpha1.NetworkPolicyPeerService,
+			TenantName: "np-ep", ServiceName: "db", Endpoints: []string{"10.0.0.5"}}
+		Expect(k8sClient.Create(ctx, p)).To(Succeed())
+		Eventually(readyReason(p, policyConds(p)), timeout, interval).Should(Equal(reasonReady))
+
+		req, _ := fakeAPI.NetworkPolicy(policyFabric, "a-to-ep-db")
+		req.Destination.Endpoints = []string{"10.0.0.9/32"}
+		fakeAPI.PutNetworkPolicy(policyFabric, req)
+		Eventually(readyReason(p, policyConds(p)), timeout, interval).Should(Equal(reasonDrifted))
+		Expect(readyCondition(p).Message).To(Equal(`the endpoints of ONES network policy "a-to-ep-db" differ from the spec; ` +
+			"destination only in ONES: 10.0.0.9; destination only in the spec: 10.0.0.5"))
+		got, _ := fakeAPI.NetworkPolicy(policyFabric, "a-to-ep-db")
+		Expect(got.Destination.Endpoints).To(Equal([]string{"10.0.0.9/32"}), "drift is reported, not put back")
+
+		calls := len(fakeAPI.Calls())
+		Expect(updatePolicy(p, func(p *onesv1alpha1.FabricNetworkPolicy) { p.Spec.Destination.Endpoints = []string{"10.0.0.9"} })).To(Succeed())
+		Eventually(func() bool {
+			_ = k8sClient.Get(ctx, client.ObjectKeyFromObject(p), p)
+			return p.Status.ObservedGeneration == p.Generation && readyCondition(p).Reason == reasonReady
+		}, timeout, interval).Should(BeTrue())
+		Expect(fakeAPI.Calls()[calls:]).NotTo(ContainElement(HaveSuffix("NetworkPolicy "+policyFabric+"/a-to-ep-db")),
+			"the spec now matches ONES (10.0.0.9/32 is 10.0.0.9), so the policy is not made again")
+
+		deletePolicy(p)
+	})
+
+	It("reports an adopted policy whose endpoints differ from the spec", func() {
+		fakeAPI.AddTenant(policyFabric, "np-ep2")
+		fakeAPI.PutNetworkPolicy(policyFabric, onesclient.NetworkPolicyRequest{Name: "adopt-ep",
+			Source: ones.NetworkPolicySide{Type: ones.NetworkPolicyTypeTenant, TenantName: npA},
+			Destination: ones.NetworkPolicySide{Type: ones.NetworkPolicyTypeService, TenantName: "np-ep2",
+				ServiceName: "db", Endpoints: []string{"10.0.0.9"}}})
+		p := tenantPolicy("adopt-ep", npA, "np-ep2")
+		p.Annotations = map[string]string{adoptAnnotation: annotationTrue}
+		p.Spec.Destination = onesv1alpha1.NetworkPolicyPeer{Type: onesv1alpha1.NetworkPolicyPeerService,
+			TenantName: "np-ep2", ServiceName: "db", Endpoints: []string{"10.0.0.5"}}
+		Expect(k8sClient.Create(ctx, p)).To(Succeed())
+		Eventually(readyReason(p, policyConds(p)), timeout, interval).Should(Equal(reasonDrifted))
+		Expect(readyCondition(p).Message).To(HaveSuffix("destination only in ONES: 10.0.0.9; destination only in the spec: 10.0.0.5"))
+
+		deletePolicy(p)
+		_, ok := fakeAPI.NetworkPolicy(policyFabric, "adopt-ep")
+		Expect(ok).To(BeFalse(), "the adopted policy joins the spec's sides, so it is this object's to delete")
+	})
+
+	It("never replaces or deletes a policy of its name that another team made in ONES between other tenants", func() {
+		fakeAPI.AddTenant(policyFabric, "np-own")
+		p := tenantPolicy("taken", npA, "np-own")
+		Expect(k8sClient.Create(ctx, p)).To(Succeed())
+		Eventually(readyReason(p, policyConds(p)), timeout, interval).Should(Equal(reasonReady))
+
+		// In ONES, the policy is deleted and another team makes one of the
+		// same name between other tenants.
+		fakeAPI.PutNetworkPolicy(policyFabric, onesclient.NetworkPolicyRequest{Name: "taken",
+			Source:      ones.NetworkPolicySide{Type: ones.NetworkPolicyTypeTenant, TenantName: "np-x"},
+			Destination: ones.NetworkPolicySide{Type: ones.NetworkPolicyTypeTenant, TenantName: "np-y"}})
+		Eventually(readyReason(p, policyConds(p)), timeout, interval).Should(Equal(reasonInvalidSpec))
+		Expect(readyCondition(p).Message).To(ContainSubstring("joins tenant np-x and tenant np-y"))
+
+		calls := len(fakeAPI.Calls())
+		Expect(updatePolicy(p, func(p *onesv1alpha1.FabricNetworkPolicy) {
+			p.Spec.Rules = []onesv1alpha1.NetworkPolicyRule{{Protocol: onesv1alpha1.NetworkPolicyProtocolTCP, Port: "443"}}
+		})).To(Succeed())
+		Eventually(func() bool {
+			_ = k8sClient.Get(ctx, client.ObjectKeyFromObject(p), p)
+			c := readyCondition(p)
+			return c.ObservedGeneration == p.Generation && c.Reason == reasonInvalidSpec
+		}, timeout, interval).Should(BeTrue())
+		Expect(fakeAPI.Calls()[calls:]).NotTo(ContainElement(HaveSuffix("NetworkPolicy "+policyFabric+"/taken")),
+			"a spec change does not replace another team's policy")
+
+		deletePolicy(p)
+		got, ok := fakeAPI.NetworkPolicy(policyFabric, "taken")
+		Expect(ok).To(BeTrue(), "deleting the object leaves another team's policy")
+		Expect(got.Source.TenantName).To(Equal("np-x"))
+		Expect(fakeAPI.DeleteNetworkPolicy(ctx, policyFabric, "taken")).To(Succeed())
+	})
+
 	It("rejects changing the fabric or the ONES name", func() {
 		p := tenantPolicy("immutable", npA, npB)
 		Expect(k8sClient.Create(ctx, p)).To(Succeed())
