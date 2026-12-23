@@ -118,6 +118,9 @@ var _ = BeforeSuite(func() {
 	err = SetupVPCPeeringWebhookWithManager(mgr, testNamespaces)
 	Expect(err).NotTo(HaveOccurred())
 
+	err = SetupFabricNetworkPolicyWebhookWithManager(mgr, testNamespaces)
+	Expect(err).NotTo(HaveOccurred())
+
 	// +kubebuilder:scaffold:webhook
 
 	go func() {

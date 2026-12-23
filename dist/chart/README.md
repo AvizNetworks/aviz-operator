@@ -1,7 +1,7 @@
 # Aviz Operator
 
 Manage Aviz ONES AI fabrics from Kubernetes. ONES tenants, GPU server
-allocations and VPC peerings become Kubernetes objects, and the operator
+allocations, VPC peerings and network policies become Kubernetes objects, and the operator
 creates, changes and deletes them in ONES Fabric Manager.
 
 **Chart 0.2.0 installs Aviz Operator v0.2.0**. It manages objects only in the
@@ -15,6 +15,7 @@ from OperatorHub instead (see [OpenShift](#openshift)).
 | `Tenant` (`ot`) | A tenant on a fabric |
 | `GPUAllocation` (`oga`) | Whole servers, or particular GPUs, attached to a tenant |
 | `VPCPeering` (`ovp`) | A route leak between two VPCs, such as a tenant VPC and storage |
+| `FabricNetworkPolicy` (`onp`) | A network policy: which tenants or services may reach which, on what ports |
 
 ## Requirements
 
@@ -114,7 +115,8 @@ namespace when it starts.
 | `ONES_INSECURE` | no | `true` skips the certificate check: for a self-signed certificate in a lab. Not together with `ONES_CA_FILE`. |
 | `ONES_CA_FILE` | no | The CA that signed ONES's certificate: `/etc/ones-tls/ca.crt` (see below) |
 | `ONES_CLIENT_CERT_FILE`, `ONES_CLIENT_KEY_FILE` | no | A client certificate and key for mutual TLS: `/etc/ones-tls/tls.crt` and `/etc/ones-tls/tls.key` |
-| `ONES_CALL_TIMEOUT` | no | The time limit for each ONES call, such as `10m`. The default is `5m`. |
+| `ONES_CALL_TIMEOUT` | no | The time limit for each ONES call, such as `20m`. The default is `15m`. |
+| `ONES_RESYNC_INTERVAL` | no | How often the operator checks each Ready object against ONES, such as `1m`. The default is `5m`; the minimum is `30s`. |
 | `ONES_SIMULATOR` | no | `true` uses a built-in ONES that keeps everything in memory, to try the operator without a fabric. The other keys are then not needed. |
 | `ONES_ALLOWED_NAMESPACES` | no | The namespaces whose objects the operator manages, separated by commas. The default is only the operator's own namespace (see below). |
 
@@ -147,7 +149,7 @@ namespace when it starts.
 
 Each example is one file. Use your own fabric and server names, exactly as ONES
 shows them. Apply a file with `kubectl apply -n aviz-operator-system -f <file>` and watch
-the objects with `kubectl get ot,oga,ovp -A`: each shows `READY True` once ONES
+the objects with `kubectl get ot,oga,ovp,onp -A`: each shows `READY True` once ONES
 has applied it. When one does not, `kubectl describe <kind> <name>` with its
 namespace shows ONES's answer.
 
@@ -273,7 +275,7 @@ upgrading from it, run
    namespace the operator manages:
 
    ```sh
-   kubectl delete vpcpeerings,gpuallocations --all -n <namespace> --wait
+   kubectl delete fabricnetworkpolicies,vpcpeerings,gpuallocations --all -n <namespace> --wait
    kubectl delete tenants --all -n <namespace> --wait
    ```
 
@@ -289,11 +291,12 @@ upgrading from it, run
 
 3. Only to remove everything: the CRDs stay after an uninstall, so that a
    reinstall keeps your objects. Deleting them also deletes every remaining
-   Tenant, GPUAllocation and VPCPeering in the cluster, without changing ONES.
+   Tenant, GPUAllocation, VPCPeering and FabricNetworkPolicy in the cluster,
+   without changing ONES.
 
    ```sh
    kubectl delete crd tenants.ones.aviznetworks.com gpuallocations.ones.aviznetworks.com \
-     vpcpeerings.ones.aviznetworks.com
+     vpcpeerings.ones.aviznetworks.com fabricnetworkpolicies.ones.aviznetworks.com
    kubectl delete namespace aviz-operator-system
    ```
 
@@ -319,7 +322,7 @@ set its name and namespace, then run:
 
 ```sh
 RELEASE=aviz-operator NS=aviz-operator-system
-for c in tenants gpuallocations vpcpeerings; do
+for c in tenants gpuallocations vpcpeerings fabricnetworkpolicies; do
   kubectl annotate crd $c.ones.aviznetworks.com --overwrite \
     meta.helm.sh/release-name=$RELEASE meta.helm.sh/release-namespace=$NS
   kubectl label crd $c.ones.aviznetworks.com --overwrite app.kubernetes.io/managed-by=Helm

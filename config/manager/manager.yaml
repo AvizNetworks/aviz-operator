@@ -67,7 +67,7 @@ spec:
         name: manager
         # ONES connection settings: ONES_HOST, ONES_USERNAME, ONES_PASSWORD and,
         # optionally, ONES_INSECURE ("true" skips TLS verification) and
-        # ONES_CALL_TIMEOUT (Go duration, default 5m). Create the Secret with:
+        # ONES_CALL_TIMEOUT (Go duration, default 15m). Create the Secret with:
         #   kubectl -n aviz-operator-system create secret generic ones-credentials \
         #     --from-literal=ONES_HOST=https://<ones-host> \
         #     --from-literal=ONES_USERNAME=<user> --from-literal=ONES_PASSWORD=<password>

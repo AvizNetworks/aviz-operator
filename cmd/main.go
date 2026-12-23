@@ -178,6 +178,14 @@ func main() {
 		os.Exit(1)
 	}
 	setupLog.Info("Managing objects in the allowed namespaces only", "namespaces", namespaces)
+
+	resync, err := resyncInterval()
+	if err != nil {
+		setupLog.Error(err, "Failed to read the resync interval")
+		os.Exit(1)
+	}
+	controller.SetResyncInterval(resync)
+	setupLog.Info("Checking Ready objects against ONES periodically", "interval", resync.String())
 	watched := make(map[string]cache.Config, len(namespaces))
 	for _, ns := range namespaces {
 		watched[ns] = cache.Config{}
@@ -261,13 +269,22 @@ func main() {
 		setupLog.Error(err, "Failed to create controller", "controller", "vpcpeering")
 		os.Exit(1)
 	}
+	if err := (&controller.FabricNetworkPolicyReconciler{
+		Client: mgr.GetClient(),
+		Scheme: mgr.GetScheme(),
+		ONES:   onesAPI,
+	}).SetupWithManager(mgr); err != nil {
+		setupLog.Error(err, "Failed to create controller", "controller", "fabricnetworkpolicy")
+		os.Exit(1)
+	}
 	// ENABLE_WEBHOOKS=false runs without the admission webhooks, for example
 	// with `make run`, which has no webhook certificate.
 	if os.Getenv("ENABLE_WEBHOOKS") != "false" {
 		for kind, setup := range map[string]func(ctrl.Manager, []string) error{
-			"Tenant":        webhookv1alpha1.SetupTenantWebhookWithManager,
-			"GPUAllocation": webhookv1alpha1.SetupGPUAllocationWebhookWithManager,
-			"VPCPeering":    webhookv1alpha1.SetupVPCPeeringWebhookWithManager,
+			"Tenant":              webhookv1alpha1.SetupTenantWebhookWithManager,
+			"GPUAllocation":       webhookv1alpha1.SetupGPUAllocationWebhookWithManager,
+			"VPCPeering":          webhookv1alpha1.SetupVPCPeeringWebhookWithManager,
+			"FabricNetworkPolicy": webhookv1alpha1.SetupFabricNetworkPolicyWebhookWithManager,
 		} {
 			if err := setup(mgr, namespaces); err != nil {
 				setupLog.Error(err, "Failed to create webhook", "webhook", kind)
@@ -332,14 +349,37 @@ func allowedNamespaces(ownFile string) ([]string, error) {
 	return nil, fmt.Errorf("%s is empty: set ONES_ALLOWED_NAMESPACES", ownFile)
 }
 
+// minResyncInterval is the shortest ONES_RESYNC_INTERVAL accepted, so that a
+// typo such as 1s does not query ONES for every object every second.
+const minResyncInterval = 30 * time.Second
+
+// resyncInterval returns how often a Ready object is checked against ONES:
+// ONES_RESYNC_INTERVAL, a Go duration such as 1m, or else
+// controller.DefaultResyncInterval.
+func resyncInterval() (time.Duration, error) {
+	v := strings.TrimSpace(os.Getenv("ONES_RESYNC_INTERVAL"))
+	if v == "" {
+		return controller.DefaultResyncInterval, nil
+	}
+	d, err := time.ParseDuration(v)
+	if err != nil {
+		return 0, fmt.Errorf("ONES_RESYNC_INTERVAL: %w", err)
+	}
+	if d < minResyncInterval {
+		return 0, fmt.Errorf("ONES_RESYNC_INTERVAL is %s; the minimum is %s", d, minResyncInterval)
+	}
+	return d, nil
+}
+
 // ignoredObjects names the objects outside the allowed namespaces, such as
 // those left from version 0.1.0, which managed every namespace.
 func ignoredObjects(ctx context.Context, c client.Reader, allowed []string) ([]string, error) {
 	var ignored []string
 	for kind, list := range map[string]client.ObjectList{
-		"Tenant":        &onesv1alpha1.TenantList{},
-		"GPUAllocation": &onesv1alpha1.GPUAllocationList{},
-		"VPCPeering":    &onesv1alpha1.VPCPeeringList{},
+		"Tenant":              &onesv1alpha1.TenantList{},
+		"GPUAllocation":       &onesv1alpha1.GPUAllocationList{},
+		"VPCPeering":          &onesv1alpha1.VPCPeeringList{},
+		"FabricNetworkPolicy": &onesv1alpha1.FabricNetworkPolicyList{},
 	} {
 		if err := c.List(ctx, list); err != nil {
 			return nil, err

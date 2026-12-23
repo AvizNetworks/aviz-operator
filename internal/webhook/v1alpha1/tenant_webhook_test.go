@@ -109,6 +109,7 @@ var _ = Describe("Tenant Webhook", func() {
 		for _, o := range []client.Object{
 			tenant(notAllowed, "outside", "fab1"), g,
 			peering(notAllowed, "outside", "fab1", "t1-fab1-north-south", "fab1-Storage-VPC"),
+			networkPolicy(notAllowed, "outside", "fab1"),
 		} {
 			Eventually(func() error {
 				return k8sClient.Create(ctx, o, client.DryRunAll)
