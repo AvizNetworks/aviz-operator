@@ -452,6 +452,24 @@ raise the upper bound of the `olm.skipRange` annotation to the new version.
 OLM then offers the new bundle as an upgrade to installs of any version in
 that range; without the link it offers none.
 
+These fields drive catalogs built from the bundles. Red Hat's certified
+catalog lists aviz-operator as a file-based catalog (`fbc.enabled` in its
+`ci.yaml`), whose upgrade edges come instead from the `release-config.yaml`
+submitted with each bundle, next to it in
+`operators/aviz-operator/<version>/`. Set the same edge there, for 0.2.0:
+
+```yaml
+---
+catalog_templates:
+  - template_name: basic.yaml
+    channels: [alpha]
+    replaces: aviz-operator.v0.1.0
+    skipRange: '>=0.1.0 <0.2.0'
+```
+
+Without it, the new `alpha` entry has no edge from the previous version, and
+OperatorHub offers its installs no upgrade.
+
 ## Deploy
 
 ```sh
