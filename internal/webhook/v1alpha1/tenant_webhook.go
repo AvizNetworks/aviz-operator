@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 	"regexp"
+	"slices"
 
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -29,9 +30,10 @@ import (
 )
 
 // SetupTenantWebhookWithManager registers the webhook for Tenant in the manager.
-func SetupTenantWebhookWithManager(mgr ctrl.Manager) error {
+// It accepts objects in the given namespaces only.
+func SetupTenantWebhookWithManager(mgr ctrl.Manager, namespaces []string) error {
 	return ctrl.NewWebhookManagedBy(mgr, &onesv1alpha1.Tenant{}).
-		WithValidator(&TenantValidator{Client: mgr.GetAPIReader()}).
+		WithValidator(&TenantValidator{Client: mgr.GetAPIReader(), Namespaces: namespaces}).
 		Complete()
 }
 
@@ -53,10 +55,15 @@ const adoptAnnotation = "ones.aviznetworks.com/adopt"
 // would delete it.
 type TenantValidator struct {
 	Client client.Reader
+	// Namespaces are those the operator manages objects in.
+	Namespaces []string
 }
 
 // ValidateCreate implements admission.Validator.
 func (v *TenantValidator) ValidateCreate(ctx context.Context, t *onesv1alpha1.Tenant) (admission.Warnings, error) {
+	if err := checkNamespace(t, v.Namespaces); err != nil {
+		return nil, err
+	}
 	if t.Annotations[adoptAnnotation] != "true" {
 		if !onesTenantName.MatchString(t.ONESName()) {
 			return nil, fmt.Errorf("ONES tenant name %q must start with a letter, have at most 12 characters, "+
@@ -72,11 +79,19 @@ func (v *TenantValidator) ValidateCreate(ctx context.Context, t *onesv1alpha1.Te
 	}
 	for i := range list.Items {
 		o := &list.Items[i]
-		if sameObject(o, t) || !o.DeletionTimestamp.IsZero() {
+		if sameObject(o, t) || o.Spec.Fabric != t.Spec.Fabric || o.ONESName() != t.ONESName() {
 			continue
 		}
-		if o.Spec.Fabric == t.Spec.Fabric && o.ONESName() == t.ONESName() {
+		switch {
+		case o.DeletionTimestamp.IsZero():
 			return nil, fmt.Errorf("ONES tenant %q on fabric %q is already managed by Tenant %s/%s",
+				t.ONESName(), t.Spec.Fabric, o.Namespace, o.Name)
+		case !slices.Contains(v.Namespaces, o.Namespace):
+			// Its deletion waits until its namespace is allowed, and then
+			// deletes the ONES tenant, even if a new Tenant manages it by then.
+			return nil, fmt.Errorf("ONES tenant %q on fabric %q is still managed by Tenant %s/%s, which is being deleted "+
+				"in a namespace the operator does not manage; finishing that deletion deletes the ONES tenant. "+
+				"To keep the ONES tenant, remove that Tenant's finalizer first",
 				t.ONESName(), t.Spec.Fabric, o.Namespace, o.Name)
 		}
 	}
@@ -93,6 +108,17 @@ func (v *TenantValidator) ValidateUpdate(context.Context, *onesv1alpha1.Tenant, 
 // ValidateDelete allows every deletion.
 func (v *TenantValidator) ValidateDelete(context.Context, *onesv1alpha1.Tenant) (admission.Warnings, error) {
 	return nil, nil
+}
+
+// checkNamespace rejects an object outside the namespaces the operator manages
+// objects in, where it would only be ignored, or keep others from using the
+// same ONES object.
+func checkNamespace(o client.Object, allowed []string) error {
+	if slices.Contains(allowed, o.GetNamespace()) {
+		return nil
+	}
+	return fmt.Errorf("the operator does not manage objects in namespace %q: use a namespace it manages, "+
+		"or ask a cluster administrator to add this one to ONES_ALLOWED_NAMESPACES", o.GetNamespace())
 }
 
 // sameObject reports whether a and b are the same Kubernetes object. On

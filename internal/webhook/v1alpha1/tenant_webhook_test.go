@@ -30,6 +30,9 @@ import (
 
 const otherNamespace = "other"
 
+// testNamespaces are the ones the webhooks under test accept objects in.
+var testNamespaces = []string{"default", otherNamespace}
+
 func tenant(namespace, name, fabric string) *onesv1alpha1.Tenant {
 	return &onesv1alpha1.Tenant{
 		ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name},
@@ -49,7 +52,7 @@ var _ = Describe("Tenant Webhook", func() {
 	var validator TenantValidator
 
 	BeforeEach(func() {
-		validator = TenantValidator{Client: k8sClient}
+		validator = TenantValidator{Client: k8sClient, Namespaces: testNamespaces}
 		ensureNamespace(otherNamespace)
 	})
 
@@ -96,6 +99,49 @@ var _ = Describe("Tenant Webhook", func() {
 	It("allows the same tenant name on another fabric", func() {
 		Expect(k8sClient.Create(ctx, tenant("default", "green", "fab1"))).To(Succeed())
 		Expect(validator.ValidateCreate(ctx, tenant(otherNamespace, "green", "fab2"))).To(BeNil())
+	})
+
+	It("rejects objects of every kind outside the allowed namespaces", func() {
+		const notAllowed = "not-allowed"
+		ensureNamespace(notAllowed)
+		g := allocation("outside", "any", server("h1"))
+		g.Namespace = notAllowed
+		for _, o := range []client.Object{
+			tenant(notAllowed, "outside", "fab1"), g,
+			peering(notAllowed, "outside", "fab1", "t1-fab1-north-south", "fab1-Storage-VPC"),
+		} {
+			Eventually(func() error {
+				return k8sClient.Create(ctx, o, client.DryRunAll)
+			}).Should(MatchError(ContainSubstring(`does not manage objects in namespace "not-allowed"`)))
+		}
+
+		By("refusing new servers on an allocation from before, but not its cleanup")
+		v := GPUAllocationValidator{Client: k8sClient, Namespaces: testNamespaces}
+		changed := g.DeepCopy()
+		changed.Spec.Servers = append(changed.Spec.Servers, server("h2"))
+		Expect(v.ValidateUpdate(ctx, g, changed)).Error().To(MatchError(ContainSubstring("does not manage objects")))
+		Expect(v.ValidateUpdate(ctx, g, g.DeepCopy())).To(BeNil())
+		Expect(v.ValidateDelete(ctx, g)).To(BeNil())
+	})
+
+	It("keeps the ONES tenant of a Tenant being deleted in an ignored namespace taken", func() {
+		old := tenant(otherNamespace, "gold", "fab1")
+		old.Finalizers = []string{"test/hold"}
+		Expect(k8sClient.Create(ctx, old)).To(Succeed())
+		Expect(k8sClient.Delete(ctx, old)).To(Succeed())
+
+		adopting := tenant("default", "gold", "fab1")
+		adopting.Annotations = map[string]string{adoptAnnotation: "true"}
+		By("in a namespace the operator ignores, its deletion would still delete the ONES tenant")
+		narrow := TenantValidator{Client: k8sClient, Namespaces: []string{adopting.Namespace}}
+		Expect(narrow.ValidateCreate(ctx, adopting)).Error().
+			To(MatchError(ContainSubstring("Tenant other/gold, which is being deleted")))
+		By("in a namespace it manages, the deletion finishes before the new Tenant acts")
+		Expect(validator.ValidateCreate(ctx, adopting)).To(BeNil())
+
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(old), old)).To(Succeed())
+		old.Finalizers = nil
+		Expect(k8sClient.Update(ctx, old)).To(Succeed())
 	})
 
 	It("never blocks updates or deletions", func() {
