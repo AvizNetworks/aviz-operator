@@ -126,13 +126,13 @@ Known ONES behaviour to plan for:
   creating it again. The traffic it allows is cut meanwhile; each ONES policy
   call takes from one to about ten minutes, and the operator works on up to
   four policies at once.
-- The operator checks the policy's rules against ONES every five minutes, or
-  as often as `ONES_RESYNC_INTERVAL` says.
-  Rules changed in ONES directly are reported, not put back:
-  `reason=Drifted`, and the message lists the rules only in ONES and only in
-  the spec. To keep the ONES rules, add them to the spec; the operator accepts
-  that without making the policy again. To go back to the spec's rules,
-  delete the policy in ONES, and the operator creates it again.
+- The operator checks the policy's rules and service endpoints against ONES
+  every five minutes, or as often as `ONES_RESYNC_INTERVAL` says.
+  Rules or endpoints changed in ONES directly are reported, not put back:
+  `reason=Drifted`, and the message lists those only in ONES and only in
+  the spec. To keep the ONES ones, add them to the spec; the operator accepts
+  that without making the policy again. To go back to the spec's, delete the
+  policy in ONES, and the operator creates it again.
 - ONES applies a network policy to the DPU VFs its tenants have when the
   policy is created. A VF assigned later is not covered until the policy is
   created again, for example by changing its spec.

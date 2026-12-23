@@ -237,6 +237,13 @@ spec:
           status:
             description: FabricNetworkPolicyStatus defines the observed state of FabricNetworkPolicy.
             properties:
+              appliedSides:
+                description: |-
+                  AppliedSides are the source and destination of the ONES policy the
+                  operator last created or accepted. Deleting the object deletes the ONES
+                  policy only if it joins these or the spec's sides, so a policy of the
+                  same name that joins other tenants is left alone.
+                type: string
               conditions:
                 items:
                   description: Condition contains details for one aspect of the current

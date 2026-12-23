@@ -164,6 +164,13 @@ type FabricNetworkPolicyStatus struct {
 	// +optional
 	SpecHash string `json:"specHash,omitempty"`
 
+	// AppliedSides are the source and destination of the ONES policy the
+	// operator last created or accepted. Deleting the object deletes the ONES
+	// policy only if it joins these or the spec's sides, so a policy of the
+	// same name that joins other tenants is left alone.
+	// +optional
+	AppliedSides string `json:"appliedSides,omitempty"`
+
 	// +listType=map
 	// +listMapKey=type
 	// +optional

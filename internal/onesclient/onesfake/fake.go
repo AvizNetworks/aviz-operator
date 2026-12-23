@@ -516,6 +516,17 @@ func (f *Fake) SetNetworkPolicyRules(fabric, name string, rules []onesclient.Net
 	f.policies[key(fabric, name)] = p
 }
 
+// PutNetworkPolicy makes or replaces a policy, as a change made in ONES
+// would.
+func (f *Fake) PutNetworkPolicy(fabric string, req onesclient.NetworkPolicyRequest) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	req.Source.Endpoints = slices.Clone(req.Source.Endpoints)
+	req.Destination.Endpoints = slices.Clone(req.Destination.Endpoints)
+	req.Rules = slices.Clone(req.Rules)
+	f.policies[key(fabric, req.Name)] = req
+}
+
 func (f *Fake) CreateNetworkPolicy(_ context.Context, fabric string, req onesclient.NetworkPolicyRequest, _ string) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()

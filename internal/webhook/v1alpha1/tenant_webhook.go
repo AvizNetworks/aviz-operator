@@ -79,11 +79,19 @@ func (v *TenantValidator) ValidateCreate(ctx context.Context, t *onesv1alpha1.Te
 	}
 	for i := range list.Items {
 		o := &list.Items[i]
-		if sameObject(o, t) || !o.DeletionTimestamp.IsZero() {
+		if sameObject(o, t) || o.Spec.Fabric != t.Spec.Fabric || o.ONESName() != t.ONESName() {
 			continue
 		}
-		if o.Spec.Fabric == t.Spec.Fabric && o.ONESName() == t.ONESName() {
+		switch {
+		case o.DeletionTimestamp.IsZero():
 			return nil, fmt.Errorf("ONES tenant %q on fabric %q is already managed by Tenant %s/%s",
+				t.ONESName(), t.Spec.Fabric, o.Namespace, o.Name)
+		case !slices.Contains(v.Namespaces, o.Namespace):
+			// Its deletion waits until its namespace is allowed, and then
+			// deletes the ONES tenant, even if a new Tenant manages it by then.
+			return nil, fmt.Errorf("ONES tenant %q on fabric %q is still managed by Tenant %s/%s, which is being deleted "+
+				"in a namespace the operator does not manage; finishing that deletion deletes the ONES tenant. "+
+				"To keep the ONES tenant, remove that Tenant's finalizer first",
 				t.ONESName(), t.Spec.Fabric, o.Namespace, o.Name)
 		}
 	}
