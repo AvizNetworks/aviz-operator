@@ -244,10 +244,11 @@ func main() {
 		os.Exit(1)
 	}
 	if err := (&controller.GPUAllocationReconciler{
-		Client:    mgr.GetClient(),
-		APIReader: mgr.GetAPIReader(),
-		Scheme:    mgr.GetScheme(),
-		ONES:      onesAPI,
+		Client:     mgr.GetClient(),
+		APIReader:  mgr.GetAPIReader(),
+		Namespaces: namespaces,
+		Scheme:     mgr.GetScheme(),
+		ONES:       onesAPI,
 	}).SetupWithManager(mgr); err != nil {
 		setupLog.Error(err, "Failed to create controller", "controller", "gpuallocation")
 		os.Exit(1)

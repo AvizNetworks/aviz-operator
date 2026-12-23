@@ -124,6 +124,26 @@ var _ = Describe("Tenant Webhook", func() {
 		Expect(v.ValidateDelete(ctx, g)).To(BeNil())
 	})
 
+	It("keeps the ONES tenant of a Tenant being deleted in an ignored namespace taken", func() {
+		old := tenant(otherNamespace, "gold", "fab1")
+		old.Finalizers = []string{"test/hold"}
+		Expect(k8sClient.Create(ctx, old)).To(Succeed())
+		Expect(k8sClient.Delete(ctx, old)).To(Succeed())
+
+		adopting := tenant("default", "gold", "fab1")
+		adopting.Annotations = map[string]string{adoptAnnotation: "true"}
+		By("in a namespace the operator ignores, its deletion would still delete the ONES tenant")
+		narrow := TenantValidator{Client: k8sClient, Namespaces: []string{adopting.Namespace}}
+		Expect(narrow.ValidateCreate(ctx, adopting)).Error().
+			To(MatchError(ContainSubstring("Tenant other/gold, which is being deleted")))
+		By("in a namespace it manages, the deletion finishes before the new Tenant acts")
+		Expect(validator.ValidateCreate(ctx, adopting)).To(BeNil())
+
+		Expect(k8sClient.Get(ctx, client.ObjectKeyFromObject(old), old)).To(Succeed())
+		old.Finalizers = nil
+		Expect(k8sClient.Update(ctx, old)).To(Succeed())
+	})
+
 	It("never blocks updates or deletions", func() {
 		t := tenant("default", "red", "fab1")
 		Expect(validator.ValidateUpdate(ctx, t, t)).To(BeNil())

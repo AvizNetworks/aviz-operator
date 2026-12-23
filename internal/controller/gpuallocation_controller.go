@@ -52,8 +52,10 @@ type GPUAllocationReconciler struct {
 	// APIReader reads every namespace. The cache behind Client holds only the
 	// allowed ones.
 	APIReader client.Reader
-	Scheme    *runtime.Scheme
-	ONES      onesclient.API
+	// Namespaces are those the operator manages objects in.
+	Namespaces []string
+	Scheme     *runtime.Scheme
+	ONES       onesclient.API
 }
 
 // +kubebuilder:rbac:groups=ones.aviznetworks.com,resources=gpuallocations,verbs=get;list;watch;create;update;patch;delete
@@ -557,8 +559,9 @@ func (r *GPUAllocationReconciler) modifyGPUs(ctx context.Context, fabric, tenant
 // The webhook rejects such a pair, but not when it was unreachable or when the
 // other allocation's Tenant did not exist yet. The allocation that attached
 // the server first keeps it, otherwise the older one; the other waits.
-// Allocations in namespaces the operator ignores count too: their servers stay
-// attached in ONES.
+// Allocations in namespaces the operator ignores count too, but only for the
+// servers they attached: they are never reconciled, so they neither attach the
+// rest nor, when deleted, detach theirs.
 func (r *GPUAllocationReconciler) conflict(ctx context.Context, alloc *onesv1alpha1.GPUAllocation, fabric, tname string) (string, error) {
 	var list onesv1alpha1.GPUAllocationList
 	if err := r.APIReader.List(ctx, &list); err != nil {
@@ -566,7 +569,8 @@ func (r *GPUAllocationReconciler) conflict(ctx context.Context, alloc *onesv1alp
 	}
 	for i := range list.Items {
 		o := &list.Items[i]
-		if o.UID == alloc.UID || !o.DeletionTimestamp.IsZero() {
+		ignored := !slices.Contains(r.Namespaces, o.Namespace)
+		if o.UID == alloc.UID || (!o.DeletionTimestamp.IsZero() && !ignored) {
 			continue
 		}
 		oFabric, oTenant := o.Status.Fabric, o.Status.TenantName
@@ -584,7 +588,7 @@ func (r *GPUAllocationReconciler) conflict(ctx context.Context, alloc *onesv1alp
 			continue
 		}
 		for _, s := range alloc.Spec.Servers {
-			if appliedIndex(alloc, s.Name) >= 0 || (appliedIndex(o, s.Name) < 0 && !older(o, alloc)) {
+			if appliedIndex(alloc, s.Name) >= 0 || (appliedIndex(o, s.Name) < 0 && (ignored || !older(o, alloc))) {
 				continue
 			}
 			for _, other := range o.Spec.Servers {
