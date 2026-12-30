@@ -31,6 +31,7 @@ import (
 	"time"
 
 	"github.com/aviznetworks/ones-gfx-sdk/ones-gfx-sdk-go/ones"
+	"github.com/aviznetworks/ones-gfx-sdk/ones-gfx-sdk-go/ones_gfx/resources"
 )
 
 // API is the subset of ONES Fabric Manager the operator uses.
@@ -40,6 +41,8 @@ type API interface {
 	DeleteTenant(ctx context.Context, fabric, name string) error
 	UpdateTenantServers(ctx context.Context, req ones.UpdateTenantServersRequest) error
 	ModifyGpuAllocations(ctx context.Context, req ones.ModifyAllocationsRequest) error
+	// GetTenantGPUs returns the GPUs mapped to the tenant, by server.
+	GetTenantGPUs(ctx context.Context, fabric, tenant string) (map[string][]string, error)
 
 	// GetIPAMConfig returns how the fabric assigns server addresses.
 	GetIPAMConfig(ctx context.Context, fabric string) (*ones.IpamConfig, error)
@@ -282,6 +285,26 @@ func (o *Client) ModifyGpuAllocations(ctx context.Context, req ones.ModifyAlloca
 	})
 }
 
+func (o *Client) GetTenantGPUs(ctx context.Context, fabric, tenant string) (map[string][]string, error) {
+	var items []resources.GpuTenantMappingItem
+	err := o.call(func(c *ones.Client) (err error) {
+		// Not filtered by tenant: the ONES 4.5 gateway answers a filtered
+		// request with an empty list.
+		items, err = c.GPU.TenantMappings(ctx, fabric, nil)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	gpus := map[string][]string{}
+	for _, i := range items {
+		if i.TenantName == tenant {
+			gpus[i.ServerName] = append(gpus[i.ServerName], i.LogicalGpuName)
+		}
+	}
+	return gpus, nil
+}
+
 // GetVpcPeering returns nil, nil when the peering does not exist.
 func (o *Client) GetVpcPeering(ctx context.Context, fabric, name string) (*ones.VPCPeering, error) {
 	var p *ones.VPCPeering
@@ -448,13 +471,6 @@ func IsConflict(err error) bool {
 	return errors.As(err, &c)
 }
 
-// IsNotAllocated reports ONES's 409 for an unmap naming a GPU the tenant does
-// not hold ("One or more GPUs are not currently allocated to this tenant"),
-// as opposed to another conflict such as a busy fabric.
-func IsNotAllocated(err error) bool {
-	return IsConflict(err) && strings.Contains(err.Error(), "not currently allocated")
-}
-
 // IsVFAlreadyFree reports FM's answer to unassigning a VF that no tenant
 // holds, including one freed when its server left the tenant.
 func IsVFAlreadyFree(err error) bool { return errorCode(err) == "VF_ALREADY_FREE" }
@@ -512,6 +528,9 @@ func (unconfigured) UpdateTenantServers(context.Context, ones.UpdateTenantServer
 }
 func (unconfigured) ModifyGpuAllocations(context.Context, ones.ModifyAllocationsRequest) error {
 	return ErrNotConfigured
+}
+func (unconfigured) GetTenantGPUs(context.Context, string, string) (map[string][]string, error) {
+	return nil, ErrNotConfigured
 }
 func (unconfigured) GetVpcPeering(context.Context, string, string) (*ones.VPCPeering, error) {
 	return nil, ErrNotConfigured

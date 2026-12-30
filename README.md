@@ -338,6 +338,11 @@ ONES UI, another tool) is left alone and is never detached. A Tenant
 being deleted waits until every GPUAllocation that points to it is gone,
 because ONES will not delete a tenant that still has servers.
 
+When ONES refuses a server or a GPU, for example because another tenant holds
+it, the GPUAllocation shows Ready=False with reason `ONESError` and the answer
+from ONES. The operator still attaches the other servers, and tries the refused
+one again every 30 seconds.
+
 `vfs` names VFs of the server's DPU by their host interface, `serverIf` (such
 as `eth17`) in `GET /fabrics/{fabric}/servers/{server}/vf-interfaces`. The
 operator assigns them after attaching the server and unassigns them before
