@@ -41,8 +41,9 @@ type API interface {
 	DeleteTenant(ctx context.Context, fabric, name string) error
 	UpdateTenantServers(ctx context.Context, req ones.UpdateTenantServersRequest) error
 	ModifyGpuAllocations(ctx context.Context, req ones.ModifyAllocationsRequest) error
-	// GetTenantGPUs returns the GPUs mapped to the tenant, by server.
-	GetTenantGPUs(ctx context.Context, fabric, tenant string) (map[string][]string, error)
+	// GetTenantGPUs returns the GPUs ONES lists as the tenant's, by server and
+	// name, and whether each is configured rather than failed or in progress.
+	GetTenantGPUs(ctx context.Context, fabric, tenant string) (map[string]map[string]bool, error)
 
 	// GetIPAMConfig returns how the fabric assigns server addresses.
 	GetIPAMConfig(ctx context.Context, fabric string) (*ones.IpamConfig, error)
@@ -285,7 +286,14 @@ func (o *Client) ModifyGpuAllocations(ctx context.Context, req ones.ModifyAlloca
 	})
 }
 
-func (o *Client) GetTenantGPUs(ctx context.Context, fabric, tenant string) (map[string][]string, error) {
+// The config statuses of a GPU mapping that is not in place, as ONES writes
+// them there: ones.ConfigStatusFail and ones.ConfigStatusInProgress.
+const (
+	gpuFailed     = "0"
+	gpuInProgress = "3"
+)
+
+func (o *Client) GetTenantGPUs(ctx context.Context, fabric, tenant string) (map[string]map[string]bool, error) {
 	var items []resources.GpuTenantMappingItem
 	err := o.call(func(c *ones.Client) (err error) {
 		// Not filtered by tenant: the ONES 4.5 gateway answers a filtered
@@ -296,11 +304,15 @@ func (o *Client) GetTenantGPUs(ctx context.Context, fabric, tenant string) (map[
 	if err != nil {
 		return nil, err
 	}
-	gpus := map[string][]string{}
+	gpus := map[string]map[string]bool{}
 	for _, i := range items {
-		if i.TenantName == tenant {
-			gpus[i.ServerName] = append(gpus[i.ServerName], i.LogicalGpuName)
+		if i.TenantName != tenant {
+			continue
 		}
+		if gpus[i.ServerName] == nil {
+			gpus[i.ServerName] = map[string]bool{}
+		}
+		gpus[i.ServerName][i.LogicalGpuName] = i.ConfigStatus != gpuFailed && i.ConfigStatus != gpuInProgress
 	}
 	return gpus, nil
 }
@@ -471,6 +483,13 @@ func IsConflict(err error) bool {
 	return errors.As(err, &c)
 }
 
+// IsNotAllocated reports ONES's 409 for an unmap naming a GPU the tenant does
+// not hold ("One or more GPUs are not currently allocated to this tenant"),
+// as opposed to another conflict such as a busy fabric.
+func IsNotAllocated(err error) bool {
+	return IsConflict(err) && strings.Contains(err.Error(), "not currently allocated")
+}
+
 // IsVFAlreadyFree reports FM's answer to unassigning a VF that no tenant
 // holds, including one freed when its server left the tenant.
 func IsVFAlreadyFree(err error) bool { return errorCode(err) == "VF_ALREADY_FREE" }
@@ -529,7 +548,7 @@ func (unconfigured) UpdateTenantServers(context.Context, ones.UpdateTenantServer
 func (unconfigured) ModifyGpuAllocations(context.Context, ones.ModifyAllocationsRequest) error {
 	return ErrNotConfigured
 }
-func (unconfigured) GetTenantGPUs(context.Context, string, string) (map[string][]string, error) {
+func (unconfigured) GetTenantGPUs(context.Context, string, string) (map[string]map[string]bool, error) {
 	return nil, ErrNotConfigured
 }
 func (unconfigured) GetVpcPeering(context.Context, string, string) (*ones.VPCPeering, error) {

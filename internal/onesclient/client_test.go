@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/aviznetworks/ones-gfx-sdk/ones-gfx-sdk-go/ones"
+	ones_gfx "github.com/aviznetworks/ones-gfx-sdk/ones-gfx-sdk-go/ones_gfx"
 )
 
 // newTestClient returns a Client for a test server with a self-signed
@@ -203,7 +204,7 @@ func TestLogsInAgainWhenARefreshedTokenIsRejected(t *testing.T) {
 }
 
 // TestGetTenantGPUs checks that only the tenant's own GPUs are returned from
-// the whole fabric's.
+// the whole fabric's, and that failed or unfinished ones are not configured.
 func TestGetTenantGPUs(t *testing.T) {
 	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -220,6 +221,8 @@ func TestGetTenantGPUs(t *testing.T) {
 				{"serverName":"h1","logicalGpuName":"G0","tenantName":"blue","configStatus":"1"},
 				{"serverName":"h1","logicalGpuName":"G1","tenantName":"green","configStatus":"1"},
 				{"serverName":"h1","logicalGpuName":"G2","tenantName":null},
+				{"serverName":"h1","logicalGpuName":"G3","tenantName":"blue","configStatus":"0"},
+				{"serverName":"h1","logicalGpuName":"G4","tenantName":"blue","configStatus":"3"},
 				{"serverName":"h2","logicalGpuName":"G7","tenantName":"blue","configStatus":"1"}]`))
 		default:
 			http.NotFound(w, r)
@@ -230,7 +233,21 @@ func TestGetTenantGPUs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := map[string][]string{"h1": {"G0"}, "h2": {"G7"}}; !reflect.DeepEqual(got, want) {
+	if want := map[string]map[string]bool{"h1": {"G0": true, "G3": false, "G4": false}, "h2": {"G7": true}}; !reflect.DeepEqual(got, want) {
 		t.Errorf("GetTenantGPUs = %v, want %v", got, want)
+	}
+}
+
+// TestIsNotAllocated checks that only ONES's "not currently allocated" 409
+// counts as a GPU already unmapped, not another conflict such as a busy fabric.
+func TestIsNotAllocated(t *testing.T) {
+	conflict := func(msg string) error {
+		return &ones.ConflictError{APIError: ones_gfx.APIError{StatusCode: 409, Message: msg}}
+	}
+	if !IsNotAllocated(conflict("One or more GPUs are not currently allocated to this tenant.")) {
+		t.Error("not-allocated 409 not recognised")
+	}
+	if IsNotAllocated(conflict("fabric is busy")) {
+		t.Error("another 409 taken for not allocated")
 	}
 }

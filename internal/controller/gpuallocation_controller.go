@@ -126,7 +126,11 @@ func (r *GPUAllocationReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 	}
 
 	if err := r.apply(ctx, alloc, remote, alloc.Spec.Servers); err != nil {
-		if _, invalid := errors.AsType[specError](err); invalid || onesclient.IsPermanent(err) {
+		// A refused server or GPU is tried again soon, even when the spec also
+		// has a mistake; the message names both.
+		_, refused := errors.AsType[refusedError](err)
+		_, invalid := errors.AsType[specError](err)
+		if !refused && (invalid || onesclient.IsPermanent(err)) {
 			return r.fail(ctx, alloc, reasonInvalidSpec, err.Error())
 		}
 		return r.fail(ctx, alloc, reasonONESError, err.Error())
@@ -202,7 +206,9 @@ func (r *GPUAllocationReconciler) apply(ctx context.Context, alloc *onesv1alpha1
 
 	// 5. Map wanted GPUs (per-GPU scope only).
 	if perGPU {
-		if err := r.mapGPUs(ctx, alloc, desired, servers); err != nil {
+		refusedGPUs, err := r.mapGPUs(ctx, alloc, desired, servers)
+		refused = errors.Join(refused, refusedGPUs)
+		if err != nil {
 			return errors.Join(refused, err)
 		}
 	}
@@ -247,10 +253,10 @@ func (r *GPUAllocationReconciler) attachServers(ctx context.Context, alloc *ones
 			// GPUs. Only the tenant itself tells which.
 			remote, getErr := r.ONES.GetTenant(ctx, fabric, tname)
 			if getErr != nil {
-				return nil, nil, fmt.Errorf("get tenant after attaching server %s: %w", s.Name, getErr)
+				return nil, nil, errors.Join(refused, fmt.Errorf("get tenant after attaching server %s: %w", s.Name, getErr))
 			}
 			if remote == nil || !slices.Contains(remote.AllottedServers(), s.Name) {
-				refused = errors.Join(refused, fmt.Errorf("ONES refused to attach server %s: %w", s.Name, err))
+				refused = errors.Join(refused, refusedError{fmt.Errorf("ONES refused to attach server %s: %w", s.Name, err)})
 				continue
 			}
 		} else if err != nil {
@@ -261,52 +267,76 @@ func (r *GPUAllocationReconciler) attachServers(ctx context.Context, alloc *ones
 	return in, refused, nil
 }
 
-// mapGPUs maps the wanted GPUs of the servers this allocation attached. What
-// ONES lists as the tenant's decides what is missing, not what status records:
-// a GPU is recorded before the call that maps it, and the call may fail.
+// mapGPUs maps the wanted GPUs of the servers this allocation attached, and
+// returns in refused why ONES did not map some. What ONES lists as the tenant's
+// decides what is missing, not what status records: a GPU is recorded before
+// the call that maps it, and the call may fail.
 func (r *GPUAllocationReconciler) mapGPUs(ctx context.Context, alloc *onesv1alpha1.GPUAllocation,
-	desired map[string]onesv1alpha1.GPUServer, servers []onesv1alpha1.GPUServer) error {
-	fabric, tname := alloc.Status.Fabric, alloc.Status.TenantName
-	mapped, err := r.ONES.GetTenantGPUs(ctx, fabric, tname)
-	if err != nil {
-		return fmt.Errorf("list the tenant's GPUs: %w", err)
+	desired map[string]onesv1alpha1.GPUServer, servers []onesv1alpha1.GPUServer) (refused, err error) {
+	if len(servers) == 0 {
+		return nil, nil
 	}
-	var refused error
+	fabric, tname := alloc.Status.Fabric, alloc.Status.TenantName
+	listed, err := r.ONES.GetTenantGPUs(ctx, fabric, tname)
+	if err != nil {
+		return nil, fmt.Errorf("list the tenant's GPUs: %w", err)
+	}
 	for _, s := range servers {
-		idx := appliedIndex(alloc, s.Name)
-		if idx < 0 {
+		if appliedIndex(alloc, s.Name) < 0 {
 			continue // attached by something else; not ours to map
 		}
-		if unrecorded := without(s.GPUs, alloc.Status.AppliedServers[idx].GPUs); len(unrecorded) > 0 {
-			a := &alloc.Status.AppliedServers[idx]
-			a.GPUs = append(a.GPUs, unrecorded...)
-			a.ScaleUnitIndex = desired[s.Name].ScaleUnitIndex
-			if err := r.Status().Update(ctx, alloc); err != nil {
-				return err
-			}
+		suIndex, err := r.recordGPUs(ctx, alloc, desired[s.Name], listed[s.Name])
+		if err != nil {
+			return refused, err
 		}
-		add := without(s.GPUs, mapped[s.Name])
+		add := notMapped(s.GPUs, listed[s.Name])
 		if len(add) == 0 {
 			continue
 		}
-		suIndex := alloc.Status.AppliedServers[appliedIndex(alloc, s.Name)].ScaleUnitIndex
 		logf.FromContext(ctx).Info("mapping GPUs", "server", s.Name, "gpus", add)
-		err := r.modifyGPUs(ctx, fabric, tname, suIndex, s.Name, add, ones.GpuActionAdd)
+		err = r.modifyGPUs(ctx, fabric, tname, suIndex, s.Name, add, ones.GpuActionAdd)
 		if onesclient.IsConflict(err) {
 			// As for servers, 409 does not say whether the tenant has them.
 			now, getErr := r.ONES.GetTenantGPUs(ctx, fabric, tname)
 			if getErr != nil {
-				return errors.Join(refused, fmt.Errorf("list the tenant's GPUs: %w", getErr))
+				return refused, fmt.Errorf("list the tenant's GPUs: %w", getErr)
 			}
-			if missing := without(add, now[s.Name]); len(missing) > 0 {
-				refused = errors.Join(refused, fmt.Errorf("ONES refused to map GPUs %v on %s: %w", missing, s.Name, err))
+			if missing := notMapped(add, now[s.Name]); len(missing) > 0 {
+				refused = errors.Join(refused, refusedError{fmt.Errorf("ONES refused to map GPUs %v on %s: %w", missing, s.Name, err)})
 			}
 		} else if err != nil {
-			return errors.Join(refused, fmt.Errorf("map GPUs %v on %s: %w", add, s.Name, err))
+			return refused, fmt.Errorf("map GPUs %v on %s: %w", add, s.Name, err)
 		}
 	}
-	return refused
+	return refused, nil
 }
+
+// recordGPUs records the wanted GPUs of a server before they are mapped, and
+// returns the scale unit index to map them with. The spec's index replaces the
+// recorded one, unless ONES lists GPUs mapped with that one.
+func (r *GPUAllocationReconciler) recordGPUs(ctx context.Context, alloc *onesv1alpha1.GPUAllocation,
+	s onesv1alpha1.GPUServer, listed map[string]bool) (string, error) {
+	a := &alloc.Status.AppliedServers[appliedIndex(alloc, s.Name)]
+	unrecorded := without(s.GPUs, a.GPUs)
+	held := slices.ContainsFunc(a.GPUs, func(g string) bool { _, ok := listed[g]; return ok })
+	if len(unrecorded) == 0 && (held || a.ScaleUnitIndex == s.ScaleUnitIndex) {
+		return a.ScaleUnitIndex, nil
+	}
+	a.GPUs = append(a.GPUs, unrecorded...)
+	a.ScaleUnitIndex = s.ScaleUnitIndex
+	return s.ScaleUnitIndex, r.Status().Update(ctx, alloc)
+}
+
+// notMapped returns the GPUs that ONES does not list as mapped and configured.
+func notMapped(gpus []string, listed map[string]bool) []string {
+	return slices.DeleteFunc(slices.Clone(gpus), func(g string) bool { return listed[g] })
+}
+
+// refusedError is ONES's refusal of a server or a GPU. It can end without a
+// change to the spec, such as when another tenant frees the server.
+type refusedError struct{ error }
+
+func (e refusedError) Unwrap() error { return e.error }
 
 // unmapUnwantedGPUs unmaps the GPUs this allocation mapped that the spec no
 // longer lists.
@@ -575,28 +605,33 @@ func (r *GPUAllocationReconciler) reconcileDelete(ctx context.Context, alloc *on
 // unmapGPUs unmaps gpus on server and returns those no longer mapped to the
 // tenant, with the error that stopped it. ONES refuses the whole request when
 // any GPU in it is not mapped, or when the server is not in the tenant, so when
-// it fails what ONES still lists as the tenant's decides what is left to unmap.
+// it fails, the GPUs that ONES does not list as the tenant's are done and the
+// others are unmapped one at a time. For a single GPU, "not allocated" means it
+// is already unmapped, whatever the list says.
 func (r *GPUAllocationReconciler) unmapGPUs(ctx context.Context, fabric, tenant, suIndex, server string, gpus []string) ([]string, error) {
+	gone := func(err error) bool {
+		return err == nil || onesclient.IsNotFound(err) || onesclient.IsNotAllocated(err)
+	}
 	err := r.modifyGPUs(ctx, fabric, tenant, suIndex, server, gpus, ones.GpuActionDelete)
-	if err == nil || onesclient.IsNotFound(err) {
+	if err == nil || onesclient.IsNotFound(err) || (len(gpus) == 1 && gone(err)) {
 		return gpus, nil
 	}
-	mapped, getErr := r.ONES.GetTenantGPUs(ctx, fabric, tenant)
-	if getErr != nil {
+	left := gpus
+	var done []string
+	if listed, getErr := r.ONES.GetTenantGPUs(ctx, fabric, tenant); getErr == nil {
+		left = slices.DeleteFunc(slices.Clone(gpus), func(g string) bool { _, ok := listed[server][g]; return !ok })
+		done = without(gpus, left)
+	}
+	if len(left) == len(gpus) && !onesclient.IsNotAllocated(err) {
 		return nil, err
 	}
-	done := without(gpus, mapped[server])
-	left := without(gpus, done)
-	if len(left) == 0 {
-		return gpus, nil
+	for _, g := range left {
+		if err := r.modifyGPUs(ctx, fabric, tenant, suIndex, server, []string{g}, ones.GpuActionDelete); !gone(err) {
+			return done, err
+		}
+		done = append(done, g)
 	}
-	if len(done) == 0 {
-		return nil, err
-	}
-	if err := r.modifyGPUs(ctx, fabric, tenant, suIndex, server, left, ones.GpuActionDelete); err != nil && !onesclient.IsNotFound(err) {
-		return done, err
-	}
-	return gpus, nil
+	return done, nil
 }
 
 func (r *GPUAllocationReconciler) modifyGPUs(ctx context.Context, fabric, tenant, suIndex, server string, gpus []string, action ones.GpuAction) error {

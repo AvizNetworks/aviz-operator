@@ -48,8 +48,13 @@ type Fake struct {
 	// serverHolders is the tenant outside the operator that holds a server's
 	// GPUs, by fabric/server; see SetServerHolder.
 	serverHolders map[string]string
-	// mapErr is what mapping GPUs fails with; see SetMapGPUsError.
-	mapErr error
+	// mapErrs is what mapping GPUs fails with, by server, and listErr what
+	// listing them does.
+	mapErrs map[string]error
+	listErr error
+	// failedGPUs are mapped GPUs whose configuration failed, by
+	// fabric/tenant/server/GPU.
+	failedGPUs map[string]bool
 	// configStatus is what new tenants report; see SetConfigStatus.
 	configStatus ones.ConfigStatus
 
@@ -70,6 +75,8 @@ func New() *Fake {
 		policies:      map[string]onesclient.NetworkPolicyRequest{},
 		peeringKeys:   map[string]bool{},
 		serverHolders: map[string]string{},
+		mapErrs:       map[string]error{},
+		failedGPUs:    map[string]bool{},
 		configStatus:  ones.ConfigStatusPass,
 	}
 }
@@ -149,11 +156,27 @@ func (f *Fake) SetServerHolder(fabric, server, tenant string) {
 	f.serverHolders[key(fabric, server)] = tenant
 }
 
-// SetMapGPUsError makes mapping GPUs fail with err, or succeed again with nil.
-func (f *Fake) SetMapGPUsError(err error) {
+// SetMapGPUsError makes mapping GPUs on a server fail with err, or succeed
+// again with nil.
+func (f *Fake) SetMapGPUsError(server string, err error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.mapErr = err
+	f.mapErrs[server] = err
+}
+
+// SetListGPUsError makes GetTenantGPUs fail with err, or succeed again with nil.
+func (f *Fake) SetListGPUsError(err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.listErr = err
+}
+
+// SetGPUFailed makes ONES list a GPU as one whose mapping failed, until it is
+// mapped again.
+func (f *Fake) SetGPUFailed(fabric, tenant, server, gpu string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.failedGPUs[key(fabric, tenant)+"/"+server+"/"+gpu] = true
 }
 
 // UnmapOutOfBand unmaps GPUs without the operator.
@@ -326,10 +349,15 @@ func (f *Fake) ModifyGpuAllocations(_ context.Context, req ones.ModifyAllocation
 			}
 			f.record("ModifyGpuAllocations %s %s %s %v", k, req.Action, host, dg.Gpus)
 			if req.Action == ones.GpuActionAdd {
-				if f.mapErr != nil {
-					return f.mapErr
+				if err := f.mapErrs[host]; err != nil {
+					return err
+				}
+				// Like ONES, which knows only the scale unit "0" of its servers.
+				if su != "0" {
+					return &ones.BadRequestError{APIError: ones_gfx.APIError{StatusCode: 400, Message: "no server in scale unit " + su}}
 				}
 				for _, g := range dg.Gpus {
+					delete(f.failedGPUs, k+"/"+host+"/"+g)
 					if !slices.Contains(f.gpus[k][host], g) {
 						f.gpus[k][host] = append(f.gpus[k][host], g)
 					}
@@ -349,12 +377,18 @@ func (f *Fake) ModifyGpuAllocations(_ context.Context, req ones.ModifyAllocation
 	return nil
 }
 
-func (f *Fake) GetTenantGPUs(_ context.Context, fabric, tenant string) (map[string][]string, error) {
+func (f *Fake) GetTenantGPUs(_ context.Context, fabric, tenant string) (map[string]map[string]bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	gpus := map[string][]string{}
-	for server, g := range f.gpus[key(fabric, tenant)] {
-		gpus[server] = slices.Clone(g)
+	if f.listErr != nil {
+		return nil, f.listErr
+	}
+	k, gpus := key(fabric, tenant), map[string]map[string]bool{}
+	for server, names := range f.gpus[k] {
+		gpus[server] = map[string]bool{}
+		for _, g := range names {
+			gpus[server][g] = !f.failedGPUs[k+"/"+server+"/"+g]
+		}
 	}
 	return gpus, nil
 }

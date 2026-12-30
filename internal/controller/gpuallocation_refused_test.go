@@ -94,8 +94,8 @@ var _ = Describe("GPUAllocation that ONES refuses", func() {
 
 	DescribeTable("is not Ready while ONES does not map its GPUs, and maps them later",
 		func(tenant, server string, mapErr error, message string) {
-			fakeAPI.SetMapGPUsError(mapErr)
-			DeferCleanup(func() { fakeAPI.SetMapGPUsError(nil) })
+			fakeAPI.SetMapGPUsError(server, mapErr)
+			DeferCleanup(func() { fakeAPI.SetMapGPUsError(server, nil) })
 			a := start(tenant, onesv1alpha1.AllocationScopeParticularGPU,
 				onesv1alpha1.GPUServer{Name: server, GPUs: []string{"G0", "G1"}})
 
@@ -103,7 +103,7 @@ var _ = Describe("GPUAllocation that ONES refuses", func() {
 			Expect(a.Status.Conditions[0].Message).To(ContainSubstring(message))
 			Consistently(ready(a), "2s", interval).Should(Equal(reasonONESError))
 
-			fakeAPI.SetMapGPUsError(nil)
+			fakeAPI.SetMapGPUsError(server, nil)
 			Eventually(ready(a), timeout, interval).Should(Equal(reasonReady))
 			Expect(fakeAPI.GPUs(fabric, tenant, server)).To(Equal([]string{"G0", "G1"}))
 		},
@@ -114,4 +114,71 @@ var _ = Describe("GPUAllocation that ONES refuses", func() {
 			&ones_gfx.APIError{StatusCode: 500, Message: "An unexpected error occurred while recording GPU mapping."},
 			"recording GPU mapping"),
 	)
+
+	gpuErr := func(status int, msg string) error {
+		if status == 409 {
+			return &ones.ConflictError{APIError: ones_gfx.APIError{StatusCode: 409, Message: msg}}
+		}
+		return &ones_gfx.APIError{StatusCode: status, Message: msg}
+	}
+	perGPU := onesv1alpha1.AllocationScopeParticularGPU
+
+	It("maps the other servers' GPUs and assigns VFs while one GPU is refused", func() {
+		fakeAPI.SetMapGPUsError("r6", gpuErr(409, "GPUs are held"))
+		DeferCleanup(func() { fakeAPI.SetMapGPUsError("r6", nil) })
+		a := start("ref-t5", perGPU, onesv1alpha1.GPUServer{Name: "r6", GPUs: []string{"G0"}},
+			onesv1alpha1.GPUServer{Name: "r7", GPUs: []string{"G0"}, VFs: []string{vfEth17}})
+		Eventually(ready(a), timeout, interval).Should(Equal(reasonONESError))
+		Eventually(func() string { return fakeAPI.VFHolder(fabric, "r7", vfEth17) }, timeout, interval).Should(Equal("ref-t5"))
+		Expect(fakeAPI.GPUs(fabric, "ref-t5", "r7")).To(Equal([]string{"G0"}))
+	})
+
+	It("reports a refusal as such when the spec also has a mistake, so that it is tried again soon", func() {
+		fakeAPI.SetServerHolder(fabric, "r8", "blue")
+		DeferCleanup(fakeAPI.SetServerHolder, fabric, "r8", "")
+		a := start("ref-t6", "", onesv1alpha1.GPUServer{Name: "r8"}, onesv1alpha1.GPUServer{Name: "r9", VFs: []string{"eth99"}})
+		Eventually(ready(a), timeout, interval).Should(Equal(reasonONESError))
+		Expect(a.Status.Conditions[0].Message).To(And(
+			ContainSubstring("ONES refused to attach server r8"), ContainSubstring("no VF with host interface eth99")))
+
+		fakeAPI.SetServerHolder(fabric, "r8", "")
+		Eventually(ready(a), timeout, interval).Should(Equal(reasonInvalidSpec))
+		Expect(fakeAPI.Servers(fabric, "ref-t6")).To(Equal([]string{"r8", "r9"}))
+	})
+
+	It("maps the GPUs once a wrong scale unit index is corrected", func() {
+		a := start("ref-t7", perGPU, onesv1alpha1.GPUServer{Name: "r10", ScaleUnitIndex: "1", GPUs: []string{"G0"}})
+		Eventually(ready(a), timeout, interval).Should(Equal(reasonInvalidSpec))
+		Eventually(func() error {
+			if err := k8sClient.Get(ctx, client.ObjectKeyFromObject(a), a); err != nil {
+				return err
+			}
+			a.Spec.Servers[0].ScaleUnitIndex = "0"
+			return k8sClient.Update(ctx, a)
+		}, timeout, interval).Should(Succeed())
+		Eventually(ready(a), timeout, interval).Should(Equal(reasonReady))
+		Expect(fakeAPI.GPUs(fabric, "ref-t7", "r10")).To(Equal([]string{"G0"}))
+		Expect(a.Status.AppliedServers[0].ScaleUnitIndex).To(Equal("0"))
+	})
+
+	It("maps again a GPU that ONES lists as failed", func() {
+		a := start("ref-t8", perGPU, onesv1alpha1.GPUServer{Name: "r11", GPUs: []string{"G0", "G1"}})
+		Eventually(ready(a), timeout, interval).Should(Equal(reasonReady))
+		fakeAPI.SetGPUFailed(fabric, "ref-t8", "r11", "G1")
+		Eventually(fakeAPI.Calls, timeout, interval).Should(ContainElement("ModifyGpuAllocations " + fabric + "/ref-t8 ADD r11 [G1]"))
+		Eventually(ready(a), timeout, interval).Should(Equal(reasonReady))
+	})
+
+	It("is not Ready while ONES cannot list the GPUs, and deletes even then", func() {
+		a := start("ref-t9", perGPU, onesv1alpha1.GPUServer{Name: "r12", GPUs: []string{"G0", "G1"}})
+		Eventually(ready(a), timeout, interval).Should(Equal(reasonReady))
+		fakeAPI.SetListGPUsError(gpuErr(500, "list failed"))
+		DeferCleanup(func() { fakeAPI.SetListGPUsError(nil) })
+		Eventually(ready(a), timeout, interval).Should(Equal(reasonONESError))
+		// An unmap that went through but whose status update was lost.
+		fakeAPI.UnmapOutOfBand(fabric, "ref-t9", "r12", "G0")
+		Expect(k8sClient.Delete(ctx, a)).To(Succeed())
+		Eventually(gone(a), timeout, interval).Should(BeTrue())
+		Expect(fakeAPI.GPUs(fabric, "ref-t9", "r12")).To(BeEmpty())
+	})
 })
