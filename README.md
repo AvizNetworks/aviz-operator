@@ -39,8 +39,9 @@ Kubernetes 1.31 or later.
 - **Manifests**: `install.yaml` (cert-manager) or `install-openshift.yaml`
   (OpenShift service CA) from each [release](https://github.com/AvizNetworks/aviz-operator/releases).
   See [Install a release](#install-a-release).
-- **OpenShift OperatorHub**: as a Red Hat certified operator (certification in
-  progress).
+- **OpenShift OperatorHub**: as a Red Hat
+  [certified operator](https://catalog.redhat.com/en/software/container-stacks/detail/6b1824556cd42bf435a5c84b),
+  on OpenShift 4.18 or later.
 
 Samples for every resource are in [`config/samples/`](config/samples/).
 
@@ -104,9 +105,8 @@ resource reports a `Ready` condition with the state ONES reports.
 
 Known ONES behaviour to plan for:
 
-- VPC peering needs a Fabric Manager that can read peerings back, the FM 4.5.0
-  build (as in the tested ONES 4.4 setup); with an older one the VPCPeering
-  reports this in its `Ready` condition.
+- VPC peering needs a Fabric Manager that can read peerings back, FM 4.5.0 or
+  later; with an older one the VPCPeering reports this in its `Ready` condition.
 - ONES peers two tenant VPCs only when it can place both tenants on one
   device, for example two tenants sharing a server through per-GPU allocation.
   Otherwise it refuses the peering, and the VPCPeering shows the ONES error and
@@ -214,7 +214,7 @@ flowchart TB
     e --> g --> h
 ```
 
-The other two controllers follow the same pattern:
+The other controllers follow the same pattern:
 
 - **GPUAllocation** waits for its Tenant to be Ready, or `NotStarted`: ONES
   configures a new tenant only once servers attach. For each server it records
@@ -472,6 +472,7 @@ deployment loads them from the Secret `ones-credentials`:
 | `ONES_CLIENT_CERT_FILE`, `ONES_CLIENT_KEY_FILE` | no | PEM client certificate and key for mutual TLS, set together |
 | `ONES_CALL_TIMEOUT` | no | Timeout for each ONES call, Go duration, default `15m` |
 | `ONES_RESYNC_INTERVAL` | no | How often each Ready object is checked against ONES, Go duration, default `5m`, at least `30s` |
+| `ONES_IPAM_DHCP_FABRICS` | no | Fabrics, separated by commas, whose IPAM the operator switches to DHCP. This changes every tenant on them; see [Tenant](#tenant) |
 | `ONES_SIMULATOR` | no | `true` runs against an in-memory ONES; the other settings are not needed |
 | `ONES_ALLOWED_NAMESPACES` | no | Namespaces whose objects the operator manages, separated by commas. Default: only the operator's own. See [Allowed namespaces](#allowed-namespaces) |
 
@@ -628,9 +629,9 @@ The release workflow pushes the image to `ghcr.io/aviznetworks/aviz-operator`
 unless the repository variable `IMAGE_REPO` names another one. For Red Hat's
 hosted registry, `IMAGE_REPO` is the component's
 `quay.io/redhat-isv-containers/<component id>` and `PUBLISHED_IMAGE_REPO` is
-`registry.connect.redhat.com/<company>/<image>`, which the bundle, installers
-and chart name; the release also carries the bundle files Red Hat certifies
-(see `.github/workflows/release.yml`).
+`registry.connect.redhat.com/<company>/<image>`, which the bundle names; the
+installers and the chart name `IMAGE_REPO`. The release also carries the bundle
+files Red Hat certifies (see `.github/workflows/release.yml`).
 
 Before tagging, point the OLM upgrade at the previous bundle in
 `config/manifests/bases/aviz-operator.clusterserviceversion.yaml`: set
