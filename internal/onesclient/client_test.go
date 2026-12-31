@@ -21,6 +21,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -199,6 +200,41 @@ func TestLogsInAgainWhenARefreshedTokenIsRejected(t *testing.T) {
 	}
 	if got := logins.Load(); got != 1 {
 		t.Errorf("logins = %d, want 1 (after the refreshed token was rejected)", got)
+	}
+}
+
+// TestGetTenantGPUs checks that only the tenant's own GPUs are returned from
+// the whole fabric's, and that failed or unfinished ones are not configured.
+func TestGetTenantGPUs(t *testing.T) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch r.URL.Path {
+		case loginPath:
+			_, _ = w.Write([]byte(`{"data":{"message":"ok","token":"token-1","isPwdResetNeeded":false}}`))
+		case "/api/fm/fabrics/fab1/gpuTenantMappings":
+			// Like the ONES 4.5 gateway, which finds nothing for a tenant.
+			if r.URL.RawQuery != "" {
+				_, _ = w.Write([]byte(`[]`))
+				return
+			}
+			_, _ = w.Write([]byte(`[
+				{"serverName":"h1","logicalGpuName":"G0","tenantName":"blue","configStatus":"1"},
+				{"serverName":"h1","logicalGpuName":"G1","tenantName":"green","configStatus":"1"},
+				{"serverName":"h1","logicalGpuName":"G2","tenantName":null},
+				{"serverName":"h1","logicalGpuName":"G3","tenantName":"blue","configStatus":"0"},
+				{"serverName":"h1","logicalGpuName":"G4","tenantName":"blue","configStatus":"3"},
+				{"serverName":"h2","logicalGpuName":"G7","tenantName":"blue","configStatus":"1"}]`))
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	got, err := newTestClient(t, srv.URL).GetTenantGPUs(context.Background(), "fab1", "blue")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := map[string]map[string]bool{"h1": {"G0": true, "G3": false, "G4": false}, "h2": {"G7": true}}; !reflect.DeepEqual(got, want) {
+		t.Errorf("GetTenantGPUs = %v, want %v", got, want)
 	}
 }
 

@@ -126,7 +126,11 @@ func (r *GPUAllocationReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 	}
 
 	if err := r.apply(ctx, alloc, remote, alloc.Spec.Servers); err != nil {
-		if _, invalid := errors.AsType[specError](err); invalid || onesclient.IsPermanent(err) {
+		// A refused server or GPU is tried again soon, even when the spec also
+		// has a mistake; the message names both.
+		_, refused := errors.AsType[refusedError](err)
+		_, invalid := errors.AsType[specError](err)
+		if !refused && (invalid || onesclient.IsPermanent(err)) {
 			return r.fail(ctx, alloc, reasonInvalidSpec, err.Error())
 		}
 		return r.fail(ctx, alloc, reasonONESError, err.Error())
@@ -193,60 +197,146 @@ func (r *GPUAllocationReconciler) apply(ctx context.Context, alloc *onesv1alpha1
 		}
 	}
 
-	// 4. Attach wanted servers, in spec order.
+	// 4. Attach wanted servers. One that ONES refuses does not hold up the
+	// others, but keeps the allocation from being Ready.
+	servers, refused, err := r.attachServers(ctx, alloc, desired, servers, attached)
+	if err != nil {
+		return err
+	}
+
+	// 5. Map wanted GPUs (per-GPU scope only).
+	if perGPU {
+		refusedGPUs, err := r.mapGPUs(ctx, alloc, desired, servers)
+		refused = errors.Join(refused, refusedGPUs)
+		if err != nil {
+			return errors.Join(refused, err)
+		}
+	}
+
+	// 6. Assign wanted VFs.
+	return errors.Join(refused, r.assignVFs(ctx, alloc, servers))
+}
+
+// attachServers attaches the servers that are not in the tenant yet, in spec
+// order. It returns the servers that are in the tenant, and in refused why ONES
+// did not take the others. A refused server stays in status.appliedServers: an
+// earlier attach that timed out may still be running in ONES.
+func (r *GPUAllocationReconciler) attachServers(ctx context.Context, alloc *onesv1alpha1.GPUAllocation,
+	desired map[string]onesv1alpha1.GPUServer, servers []onesv1alpha1.GPUServer,
+	attached map[string]bool) (in []onesv1alpha1.GPUServer, refused, err error) {
+	log := logf.FromContext(ctx)
+	fabric, tname := alloc.Status.Fabric, alloc.Status.TenantName
 	for _, s := range servers {
 		idx := appliedIndex(alloc, s.Name)
 		if attached[s.Name] {
 			if idx < 0 {
 				log.Info("server already attached to tenant by something else; leaving it unmanaged", "server", s.Name)
 			}
+			in = append(in, s)
 			continue
 		}
 		if idx < 0 {
 			alloc.Status.AppliedServers = append(alloc.Status.AppliedServers,
 				onesv1alpha1.AppliedServer{Name: s.Name, ScaleUnitIndex: desired[s.Name].ScaleUnitIndex})
 			if err := r.Status().Update(ctx, alloc); err != nil {
-				return err
+				return nil, nil, err
 			}
 		}
 		log.Info("attaching server", "server", s.Name)
-		if err := r.ONES.UpdateTenantServers(ctx, ones.UpdateTenantServersRequest{
+		err := r.ONES.UpdateTenantServers(ctx, ones.UpdateTenantServersRequest{
 			FabricName: fabric, TenantName: tname, Action: ones.GpuActionAdd,
 			Servers: []ones.GpuServerInfo{{ServerName: s.Name, Shared: s.Shared}},
-		}); err != nil && !onesclient.IsConflict(err) {
-			return fmt.Errorf("attach server %s: %w", s.Name, err)
-		}
-		attached[s.Name] = true
-	}
-
-	// 5. Map wanted GPUs (per-GPU scope only).
-	if perGPU {
-		for _, s := range servers {
-			idx := appliedIndex(alloc, s.Name)
-			if idx < 0 {
-				continue // attached by something else; not ours to map
+		})
+		if onesclient.IsConflict(err) {
+			// ONES answers 409 both when the server is in the tenant already
+			// and when it cannot have it, such as when another tenant holds its
+			// GPUs. Only the tenant itself tells which.
+			remote, getErr := r.ONES.GetTenant(ctx, fabric, tname)
+			if getErr != nil {
+				return nil, nil, errors.Join(refused, fmt.Errorf("get tenant after attaching server %s: %w", s.Name, getErr))
 			}
-			a := &alloc.Status.AppliedServers[idx]
-			add := without(s.GPUs, a.GPUs)
-			if len(add) == 0 {
+			if remote == nil || !slices.Contains(remote.AllottedServers(), s.Name) {
+				refused = errors.Join(refused, refusedError{fmt.Errorf("ONES refused to attach server %s: %w", s.Name, err)})
 				continue
 			}
-			a.GPUs = append(a.GPUs, add...)
-			a.ScaleUnitIndex = desired[s.Name].ScaleUnitIndex
-			if err := r.Status().Update(ctx, alloc); err != nil {
-				return err
+		} else if err != nil {
+			return nil, nil, errors.Join(refused, fmt.Errorf("attach server %s: %w", s.Name, err))
+		}
+		in = append(in, s)
+	}
+	return in, refused, nil
+}
+
+// mapGPUs maps the wanted GPUs of the servers this allocation attached, and
+// returns in refused why ONES did not map some. What ONES lists as the tenant's
+// decides what is missing, not what status records: a GPU is recorded before
+// the call that maps it, and the call may fail.
+func (r *GPUAllocationReconciler) mapGPUs(ctx context.Context, alloc *onesv1alpha1.GPUAllocation,
+	desired map[string]onesv1alpha1.GPUServer, servers []onesv1alpha1.GPUServer) (refused, err error) {
+	if len(servers) == 0 {
+		return nil, nil
+	}
+	fabric, tname := alloc.Status.Fabric, alloc.Status.TenantName
+	listed, err := r.ONES.GetTenantGPUs(ctx, fabric, tname)
+	if err != nil {
+		return nil, fmt.Errorf("list the tenant's GPUs: %w", err)
+	}
+	for _, s := range servers {
+		if appliedIndex(alloc, s.Name) < 0 {
+			continue // attached by something else; not ours to map
+		}
+		suIndex, err := r.recordGPUs(ctx, alloc, desired[s.Name], listed[s.Name])
+		if err != nil {
+			return refused, err
+		}
+		add := notMapped(s.GPUs, listed[s.Name])
+		if len(add) == 0 {
+			continue
+		}
+		logf.FromContext(ctx).Info("mapping GPUs", "server", s.Name, "gpus", add)
+		err = r.modifyGPUs(ctx, fabric, tname, suIndex, s.Name, add, ones.GpuActionAdd)
+		if onesclient.IsConflict(err) {
+			// As for servers, 409 does not say whether the tenant has them.
+			now, getErr := r.ONES.GetTenantGPUs(ctx, fabric, tname)
+			if getErr != nil {
+				return refused, fmt.Errorf("list the tenant's GPUs: %w", getErr)
 			}
-			a = &alloc.Status.AppliedServers[appliedIndex(alloc, s.Name)]
-			log.Info("mapping GPUs", "server", s.Name, "gpus", add)
-			if err := r.modifyGPUs(ctx, fabric, tname, a.ScaleUnitIndex, s.Name, add, ones.GpuActionAdd); err != nil && !onesclient.IsConflict(err) {
-				return fmt.Errorf("map GPUs %v on %s: %w", add, s.Name, err)
+			if missing := notMapped(add, now[s.Name]); len(missing) > 0 {
+				refused = errors.Join(refused, refusedError{fmt.Errorf("ONES refused to map GPUs %v on %s: %w", missing, s.Name, err)})
 			}
+		} else if err != nil {
+			return refused, fmt.Errorf("map GPUs %v on %s: %w", add, s.Name, err)
 		}
 	}
-
-	// 6. Assign wanted VFs.
-	return r.assignVFs(ctx, alloc, servers)
+	return refused, nil
 }
+
+// recordGPUs records the wanted GPUs of a server before they are mapped, and
+// returns the scale unit index to map them with. The spec's index replaces the
+// recorded one, unless ONES lists GPUs mapped with that one.
+func (r *GPUAllocationReconciler) recordGPUs(ctx context.Context, alloc *onesv1alpha1.GPUAllocation,
+	s onesv1alpha1.GPUServer, listed map[string]bool) (string, error) {
+	a := &alloc.Status.AppliedServers[appliedIndex(alloc, s.Name)]
+	unrecorded := without(s.GPUs, a.GPUs)
+	held := slices.ContainsFunc(a.GPUs, func(g string) bool { _, ok := listed[g]; return ok })
+	if len(unrecorded) == 0 && (held || a.ScaleUnitIndex == s.ScaleUnitIndex) {
+		return a.ScaleUnitIndex, nil
+	}
+	a.GPUs = append(a.GPUs, unrecorded...)
+	a.ScaleUnitIndex = s.ScaleUnitIndex
+	return s.ScaleUnitIndex, r.Status().Update(ctx, alloc)
+}
+
+// notMapped returns the GPUs that ONES does not list as mapped and configured.
+func notMapped(gpus []string, listed map[string]bool) []string {
+	return slices.DeleteFunc(slices.Clone(gpus), func(g string) bool { return listed[g] })
+}
+
+// refusedError is ONES's refusal of a server or a GPU. It can end without a
+// change to the spec, such as when another tenant frees the server.
+type refusedError struct{ error }
+
+func (e refusedError) Unwrap() error { return e.error }
 
 // unmapUnwantedGPUs unmaps the GPUs this allocation mapped that the spec no
 // longer lists.
@@ -514,24 +604,29 @@ func (r *GPUAllocationReconciler) reconcileDelete(ctx context.Context, alloc *on
 
 // unmapGPUs unmaps gpus on server and returns those no longer mapped to the
 // tenant, with the error that stopped it. ONES refuses the whole request when
-// any GPU in it is not mapped (as on a retry after an unmap whose status update
-// failed), so on that answer it unmaps them one at a time; for a single GPU
-// that answer means it is already unmapped.
+// any GPU in it is not mapped, or when the server is not in the tenant, so when
+// it fails, the GPUs that ONES does not list as the tenant's are done and the
+// others are unmapped one at a time. For a single GPU, "not allocated" means it
+// is already unmapped, whatever the list says.
 func (r *GPUAllocationReconciler) unmapGPUs(ctx context.Context, fabric, tenant, suIndex, server string, gpus []string) ([]string, error) {
 	gone := func(err error) bool {
-		return err == nil || onesclient.IsNotFound(err) || (len(gpus) == 1 && onesclient.IsNotAllocated(err))
+		return err == nil || onesclient.IsNotFound(err) || onesclient.IsNotAllocated(err)
 	}
 	err := r.modifyGPUs(ctx, fabric, tenant, suIndex, server, gpus, ones.GpuActionDelete)
-	if gone(err) {
+	if err == nil || onesclient.IsNotFound(err) || (len(gpus) == 1 && gone(err)) {
 		return gpus, nil
 	}
-	if !onesclient.IsNotAllocated(err) {
+	left := gpus
+	var done []string
+	if listed, getErr := r.ONES.GetTenantGPUs(ctx, fabric, tenant); getErr == nil {
+		left = slices.DeleteFunc(slices.Clone(gpus), func(g string) bool { _, ok := listed[server][g]; return !ok })
+		done = without(gpus, left)
+	}
+	if len(left) == len(gpus) && !onesclient.IsNotAllocated(err) {
 		return nil, err
 	}
-	var done []string
-	for _, g := range gpus {
-		err := r.modifyGPUs(ctx, fabric, tenant, suIndex, server, []string{g}, ones.GpuActionDelete)
-		if err != nil && !onesclient.IsNotFound(err) && !onesclient.IsNotAllocated(err) {
+	for _, g := range left {
+		if err := r.modifyGPUs(ctx, fabric, tenant, suIndex, server, []string{g}, ones.GpuActionDelete); !gone(err) {
 			return done, err
 		}
 		done = append(done, g)
