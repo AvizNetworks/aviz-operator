@@ -410,6 +410,36 @@ tenants, a tenant and a service, or two services of one tenant or of two. It is
 a ONES policy, enforced on the fabric's switches and DPUs, not a Kubernetes
 NetworkPolicy. Without `rules`, a policy allows all traffic between its sides.
 
+#### Check for drift
+
+The operator compares each policy's rules and service endpoints with ONES every
+five minutes (`ONES_RESYNC_INTERVAL`). A policy changed in ONES directly shows
+`Ready=False` with `reason=Drifted`. `kubectl get onp -A` shows which policies are
+not Ready. To list only the drifted ones, with what changed (needs `jq`):
+
+```sh
+kubectl get onp -A -o json | jq -r '.items[]
+  | .metadata as $m
+  | .status.conditions[]?
+  | select(.type == "Ready" and .reason == "Drifted")
+  | [$m.namespace, $m.name, .message] | @tsv'
+```
+
+`kubectl describe onp <name> -n <namespace>` shows the same for one policy:
+
+```text
+the rules of ONES network policy "web" differ from the spec; only in ONES: tcp port 22 allow
+```
+
+- To keep the change made in ONES, make the spec match it with
+  `kubectl edit onp <name> -n <namespace>`. The policy is not made again.
+- To go back to the spec, delete the policy in ONES, not in Kubernetes. The
+  operator creates it again at its next check; the traffic it allows is cut
+  until then.
+
+Only network policies report `Drifted`. A Tenant or VPCPeering deleted in ONES is
+created again.
+
 ### Admission checks
 
 A validating webhook rejects, when an object is created or its servers
