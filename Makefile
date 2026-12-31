@@ -291,9 +291,9 @@ OPERATOR_SDK_VERSION ?= v1.42.3
 # USE_IMAGE_DIGESTS=true pins images by digest and lists them in relatedImages,
 # as Red Hat certification and disconnected installs need.
 USE_IMAGE_DIGESTS ?= false
-# OPENSHIFT_VERSIONS is the OpenShift range the bundle declares; "v4.16" means
-# 4.16 and later.
-OPENSHIFT_VERSIONS ?= v4.16
+# OPENSHIFT_VERSIONS is the OpenShift range the bundle declares; "v4.18" means
+# 4.18 and later, the first with the Kubernetes 1.31 that minKubeVersion asks for.
+OPENSHIFT_VERSIONS ?= v4.18
 
 .PHONY: bundle
 bundle: manifests kustomize operator-sdk ## Generate the OLM bundle in bundle/ for IMG and VERSION, and validate it.
