@@ -41,6 +41,12 @@ annotations:
       description: At startup, the log names objects that are ignored because their namespace is not allowed
     - kind: added
       description: ONES_RESYNC_INTERVAL sets how often Ready objects are checked against ONES (default 5m, at least 30s)
+    - kind: added
+      description: A tenant's status shows its IPAM mode, address pool and address counts; ONES_IPAM_DHCP_FABRICS switches the listed fabrics to DHCP
+    - kind: fixed
+      description: A GPUAllocation shows Ready=False with ONES's answer when ONES refuses a server or a GPU, instead of Ready
+    - kind: fixed
+      description: A VPC peering deleted in ONES is created again
     - kind: security
       description: Objects outside the allowed namespaces no longer act on ONES. On OpenShift, OLM lets every project user create these objects (CVE-2026-133354); turn off OLM role aggregation to remove that
   artifacthub.io/links: |
@@ -101,3 +107,22 @@ annotations:
         fabric: Fab101
         vpc: tenant1-Fab101-north-south
         peerVpc: Fab101-Storage-VPC
+    - apiVersion: ones.aviznetworks.com/v1alpha1
+      kind: FabricNetworkPolicy
+      metadata:
+        name: tenant1-to-tenant2-db
+      spec:
+        fabric: Fab101
+        source:
+          type: Tenant
+          tenantName: tenant1
+        destination:
+          type: Service
+          tenantName: tenant2
+          serviceName: db
+          endpoints:
+            - 10.20.1.21
+        rules:
+          - protocol: TCP
+            port: "5432"
+            action: Allow
