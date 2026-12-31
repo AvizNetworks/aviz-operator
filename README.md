@@ -23,6 +23,7 @@ through the [ONES GFX Go SDK](https://github.com/AvizNetworks/ones-gfx-sdk).
 | Operator version | ONES |
 |---|---|
 | v0.1.0 | 4.4 |
+| v0.2.0 | 4.5 |
 
 
 ## Deploying the operator

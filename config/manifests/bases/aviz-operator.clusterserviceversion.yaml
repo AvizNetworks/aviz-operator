@@ -22,8 +22,11 @@ spec:
   apiservicedefinitions: {}
   customresourcedefinitions:
     owned:
-    - description: FabricNetworkPolicy allows or denies traffic between tenants or services on a ONES fabric.
-      displayName: FabricNetworkPolicy
+    - description: |-
+        FabricNetworkPolicy allows or denies traffic between tenants or services on
+        a ONES fabric. It is a ONES network policy, enforced by the fabric's
+        switches and DPUs, not a Kubernetes NetworkPolicy.
+      displayName: Fabric Network Policy
       kind: FabricNetworkPolicy
       name: fabricnetworkpolicies.ones.aviznetworks.com
       version: v1alpha1

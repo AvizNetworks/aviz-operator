@@ -117,6 +117,7 @@ namespace when it starts.
 | `ONES_CLIENT_CERT_FILE`, `ONES_CLIENT_KEY_FILE` | no | A client certificate and key for mutual TLS: `/etc/ones-tls/tls.crt` and `/etc/ones-tls/tls.key` |
 | `ONES_CALL_TIMEOUT` | no | The time limit for each ONES call, such as `20m`. The default is `15m`. |
 | `ONES_RESYNC_INTERVAL` | no | How often the operator checks each Ready object against ONES, such as `1m`. The default is `5m`; the minimum is `30s`. |
+| `ONES_IPAM_DHCP_FABRICS` | no | Fabrics, separated by commas, whose IPAM the operator switches to DHCP. This changes every tenant on them; see [IPAM in the project README](https://github.com/AvizNetworks/aviz-operator#readme) first. |
 | `ONES_SIMULATOR` | no | `true` uses a built-in ONES that keeps everything in memory, to try the operator without a fabric. The other keys are then not needed. |
 | `ONES_ALLOWED_NAMESPACES` | no | The namespaces whose objects the operator manages, separated by commas. The default is only the operator's own namespace (see below). |
 
@@ -226,6 +227,21 @@ spec:
       gpus: [G0, G1, G2, G3]
 ```
 
+`gpu-vfs.yaml`: the tenant also gets virtual functions (VFs) of the server's
+DPU, named by their host interface as ONES lists it.
+
+```yaml
+apiVersion: ones.aviznetworks.com/v1alpha1
+kind: GPUAllocation
+metadata:
+  name: tenant1-vfs
+spec:
+  tenantRef: tenant1
+  servers:
+    - name: hgx-su00-h04
+      vfs: [eth17, eth18]
+```
+
 `vpc-peering.yaml`: the tenant's VPC reaches the storage VPC. ONES names a
 tenant's VPC `<tenant>-<fabric>-north-south`.
 
@@ -240,6 +256,31 @@ spec:
   peerVpc: Fab101-Storage-VPC
 ```
 
+`network-policy.yaml`: every workload of `tenant1` reaches one service of
+`tenant2`, on one port. Rules need a fabric with DPUs.
+
+```yaml
+apiVersion: ones.aviznetworks.com/v1alpha1
+kind: FabricNetworkPolicy
+metadata:
+  name: tenant1-to-tenant2-db
+spec:
+  fabric: Fab101
+  source:
+    type: Tenant
+    tenantName: tenant1
+  destination:
+    type: Service
+    tenantName: tenant2
+    serviceName: db
+    endpoints: [10.20.1.21]
+  rules:
+    - protocol: TCP
+      port: "5432"
+      action: Allow
+```
+
+- `kubectl get ot -A -o wide` shows each tenant's IPAM mode and address pool.
 - A GPUAllocation refers to a Tenant in its own namespace. To use other
   namespaces than the operator's, set `ONES_ALLOWED_NAMESPACES`
   ([ONES settings](#ones-settings)). Create each namespace before you list
@@ -251,7 +292,8 @@ spec:
 - Deleting an object removes it from ONES, unless its `deletionPolicy` is
   `Retain`. A tenant is deleted after its allocations.
 - Every field is described in the cluster: `kubectl explain tenant.spec`,
-  `kubectl explain gpuallocation.spec.servers`, `kubectl explain vpcpeering.spec`.
+  `kubectl explain gpuallocation.spec.servers`, `kubectl explain vpcpeering.spec`,
+  `kubectl explain fabricnetworkpolicy.spec`.
 
 ## Upgrade
 
@@ -266,7 +308,13 @@ Operator v0.1.0 (charts 0.1.0 and 0.1.1) managed objects in every namespace;
 later versions manage only the operator's own unless you list others. Before
 upgrading from it, run
 `kubectl get ot,oga,ovp -A` and put the namespaces you use in
-`ONES_ALLOWED_NAMESPACES` ([ONES settings](#ones-settings)).
+`ONES_ALLOWED_NAMESPACES` ([ONES settings](#ones-settings)). An object in a
+namespace you do not list is ignored but keeps its last status, such as
+`READY True`; the operator's log names those objects when it starts.
+
+Operator v0.1.0 also showed a GPUAllocation as Ready when ONES had refused a
+server or a GPU. After the upgrade such an allocation shows `READY False` with
+ONES's answer.
 
 ## Uninstall
 
@@ -315,6 +363,7 @@ upgrading from it, run
 | The log says `ONES is not configured`, or never `ONES is reachable` | Create or fix `ones-credentials` ([ONES settings](#ones-settings)), then restart the operator. |
 | `x509: certificate signed by unknown authority`, or `certificate is valid for <name>, not <address>` | Set `ONES_CA_FILE` with the CA that signed ONES's certificate and use the certificate's name in `ONES_HOST`, or set `ONES_INSECURE=true` in a lab. Then restart the operator. |
 | An object stays `READY False` | `kubectl describe <kind> <name>` shows ONES's answer, such as an unknown server or a server that another tenant has. Fix the file and apply it again. |
+| `ONES refused to attach server ...` or `ONES refused to map GPUs ...` | ONES gives the reason, such as another tenant holding the GPUs. Free the server in ONES or take it out of the allocation. The operator tries again every 30 seconds, and the allocation's other servers are attached meanwhile. |
 | A delete does not finish, or a namespace stays `Terminating` | The operator removes the object from ONES first, so it must be running, manage that namespace (`ONES_ALLOWED_NAMESPACES`) and reach ONES: `kubectl describe` shows what ONES answered. As a last resort, `kubectl patch <kind> <name> -n <namespace> --type=merge -p '{"metadata":{"finalizers":null}}'` deletes the object from Kubernetes only and leaves it in ONES. |
 
 To hand CRDs left by another Helm release to the release you are installing,
